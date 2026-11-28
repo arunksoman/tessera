@@ -170,8 +170,33 @@ func TestOpenNeedsAnExistingFile(t *testing.T) {
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {
 		t.Fatalf("a failed open created the file: %v", err)
 	}
-	if _, err := open(t, Tile{}, map[string]string{}); err == nil {
-		t.Fatal("opened without a path")
+}
+
+// No path, or :memory:, opens an in-memory database. Its sessions share it, so a table made in
+// one is there in the next, but two connections never share one, and it keeps the lockdown.
+func TestInMemory(t *testing.T) {
+	for _, path := range []string{"", "  ", ":memory:"} {
+		c, err := open(t, Tile{}, map[string]string{"path": path})
+		if err != nil {
+			t.Fatalf("path %q: %v", path, err)
+		}
+		s := newSession(t, c)
+		exec(t, s, `CREATE TABLE kept (a INT)`)
+		exec(t, s, `INSERT INTO kept VALUES (1)`)
+		s.Close()
+		if r := exec(t, newSession(t, c), `SELECT a FROM kept`); len(r.rows) != 1 {
+			t.Fatalf("path %q: the table did not outlive its session", path)
+		}
+		other, err := open(t, Tile{}, map[string]string{"path": path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := run(newSession(t, other), `SELECT a FROM kept`); err == nil {
+			t.Fatalf("path %q: two connections share one in-memory database", path)
+		}
+		if _, err := run(newSession(t, c), `COPY (SELECT 1) TO '`+filepath.ToSlash(filepath.Join(t.TempDir(), "out.csv"))+`'`); err == nil {
+			t.Fatalf("path %q: wrote a file without external access", path)
+		}
 	}
 }
 

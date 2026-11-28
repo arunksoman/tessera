@@ -75,10 +75,10 @@ Build the image yourself with `docker buildx build -t tess .` from the repositor
 
 ## Plugins on a server
 
-`tess serve` loads no installed plugins unless you allow it, because a plugin runs with the server's permissions:
+`tess serve` loads no installed plugins unless you allow it, because a plugin runs with the server's permissions. Install with `--serve` to allow it, so a list of plugins needs one command each and no config file:
 
-```toml
-# config.toml
-[plugins]
-allow_in_server = true
+```sh
+for p in duckdb; do tess plugin install "$p" --yes --serve; done
 ```
+
+`tess plugin serve on` and `off` change the setting later. It is `allow_in_server` under `[plugins]` in `config.toml`.

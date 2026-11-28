@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/signal"
 	"slices"
@@ -16,7 +17,7 @@ import (
 
 func (a *App) plugin(args []string) error {
 	if len(args) == 0 {
-		return usageErr("plugin needs install, list, remove, verify, trust, untrust, keys, keygen, or sign")
+		return usageErr("plugin needs install, list, remove, verify, serve, trust, untrust, keys, keygen, or sign")
 	}
 	switch args[0] {
 	case "install":
@@ -38,6 +39,8 @@ func (a *App) plugin(args []string) error {
 		return nil
 	case "verify":
 		return a.pluginVerify(args[1:])
+	case "serve":
+		return a.pluginServe(args[1:])
 	case "trust":
 		return a.pluginTrust(args[1:])
 	case "untrust":
@@ -103,6 +106,7 @@ func (a *App) pluginInstall(args []string) error {
 	fs.BoolVar(&opt.Force, "force", false, "replace an installed plugin of the same name")
 	fs.BoolVar(&opt.AllowDowngrade, "allow-downgrade", false, "with --force, replace an installed plugin with an older release")
 	yes := fs.Bool("yes", false, "install without asking")
+	serve := fs.Bool("serve", false, "also let tess serve load plugins, like tess plugin serve on")
 	rest, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -124,7 +128,7 @@ func (a *App) pluginInstall(args []string) error {
 	if err != nil {
 		return err
 	}
-	in := &plugins.Installer{Root: root, TrustedKeys: ps.TrustedKeys, Sources: ps.Sources, Indexes: ps.Indexes, TessVersion: a.Version}
+	in := newInstaller(ps, root, a.Version, officialIndex)
 	for _, t := range a.Tiles {
 		in.Builtins = append(in.Builtins, t.Manifest().ID)
 	}
@@ -163,6 +167,63 @@ func (a *App) pluginInstall(args []string) error {
 	}
 	fmt.Fprintf(a.Stdout, "installed %s %s (%s); add a profile with: tess profile add NAME --tile %s\n",
 		rec.Name, rec.Version, rec.Manifest.Name, rec.Name)
+	if ps.AllowInServer {
+		return nil
+	}
+	// The web app may serve other people, so it loads plugins only on a separate yes.
+	if !*serve && (*yes || !a.ask("Also use plugins in tess serve, the web app? [y/N] ")) {
+		fmt.Fprintln(a.Stdout, "to use plugins in tess serve, run: tess plugin serve on")
+		return nil
+	}
+	return a.setPluginServe(true)
+}
+
+// officialIndex is plugins.OfficialIndex, emptied by tests so they stay off the network.
+var officialIndex = plugins.OfficialIndex
+
+// newInstaller adds the official publisher key, unless one is saved under that name, and tries
+// the official index after any configured ones. ps itself is left as saved.
+func newInstaller(ps store.PluginSettings, root, tessVersion, official string) *plugins.Installer {
+	keys := map[string]string{plugins.OfficialPublisher: plugins.OfficialKey}
+	maps.Copy(keys, ps.TrustedKeys)
+	indexes := slices.Clone(ps.Indexes)
+	if official != "" {
+		indexes = append(indexes, official)
+	}
+	return &plugins.Installer{Root: root, TrustedKeys: keys, Sources: ps.Sources, Indexes: indexes, TessVersion: tessVersion}
+}
+
+func (a *App) pluginServe(args []string) error {
+	switch {
+	case len(args) == 0:
+		ps, err := a.pluginSettings()
+		if err != nil {
+			return err
+		}
+		state := "off"
+		if ps.AllowInServer {
+			state = "on"
+		}
+		fmt.Fprintf(a.Stdout, "plugins in tess serve: %s\n", state)
+		return nil
+	case len(args) == 1 && (args[0] == "on" || args[0] == "off"):
+		return a.setPluginServe(args[0] == "on")
+	}
+	return usageErr("plugin serve takes on or off")
+}
+
+func (a *App) setPluginServe(on bool) error {
+	if err := a.editPluginSettings(func(ps *store.PluginSettings) error {
+		ps.AllowInServer = on
+		return nil
+	}); err != nil {
+		return err
+	}
+	if on {
+		fmt.Fprintln(a.Stdout, "plugins on in tess serve; restart it to load them. They are not sandboxed and run for every web user.")
+	} else {
+		fmt.Fprintln(a.Stdout, "plugins off in tess serve; restart it to unload them")
+	}
 	return nil
 }
 

@@ -26,6 +26,15 @@ import (
 // DescriptorFile is the descriptor's file name in a GitHub release.
 const DescriptorFile = "tessera-plugin.json"
 
+// The project's own publisher key and plugin index, which tess uses with no configuration, so
+// official plugins install by name. The docs site rebuilds the index on each official release.
+// shortcut: one built-in key; rotating it needs a tess release.
+const (
+	OfficialPublisher = "arunksoman"
+	OfficialKey       = "XE8ka9jYYlC5h4yz9AKGxKZb/MgP2BjDXujGKJ4WCZI="
+	OfficialIndex     = "https://arunksoman.github.io/tessera/plugins/index.json"
+)
+
 const (
 	maxDescriptor = 1 << 20
 	maxSignature  = 4 << 10

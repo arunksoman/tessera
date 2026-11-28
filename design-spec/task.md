@@ -88,7 +88,8 @@ Design section 3. Built before the contract is frozen, so plugins built now may 
 - [ ] Carry `Env.Dial` and the `Completer` facet across the protocol
 - [x] Refuse downgrades to an older signed version
 - [x] Plugin `stability` (alpha, beta, stable) in the manifest, checked at install, and shown with the version in `tess plugin list`, the TUI connection form, and the web connection picker and form
-- [ ] Publish an official index and publisher key, so `tess plugin install NAME` works without configuration
+- [x] Publish an official index and publisher key, so `tess plugin install NAME` works without configuration
+- [x] `tess plugin install --serve` and `tess plugin serve on|off`, so plugins reach `tess serve` without editing `config.toml`
 
 ### Platform services
 
@@ -267,11 +268,12 @@ The grid prototype already follows light and dark themes, tested by `web/spikes/
 Design sections 6 and 11. Its own module in `plugins/duckdb`, because the DuckDB driver needs cgo.
 
 - [x] DuckDB lexing in `sqlish`: PostgreSQL's rules with block comments that do not nest
-- [x] Plugin on `duckdb-go`, statically linked: a file path only, created only on request, extensions never installed or loaded on their own, file and URL access off unless the profile allows it
+- [x] Plugin on `duckdb-go`, statically linked: a file path, created only on request, or an in-memory database, extensions never installed or loaded on their own, file and URL access off unless the profile allows it
 - [x] Values: exact integers to 128 bits, decimals with their scale, times, intervals, UUIDs, and lists, structs, and maps as JSON
 - [x] Tree, browse, edit, load, and `EXPLAIN`, with the conformance suite in the unit tests, in and out of process
 - [x] CI on Linux, macOS, and Windows, and a release workflow for `duckdb-v*` tags that builds, signs, and publishes a descriptor
 - [x] End-to-end check: `tess` installs the plugin binary and queries a file through it
+- [x] DuckDB logo in the web app
 - [ ] First signed release, with the signing key in the repository secrets
 - [ ] Structure designer: columns and indexes (DuckDB has no triggers, so the shared structure tests need a way to skip them)
 - [ ] Macros in the tree as routines

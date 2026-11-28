@@ -40,8 +40,8 @@ Usage:
   tess query -c NAME [-f table|csv|json] [--yes] [--raw] [--timeout 30s] [SQL]
   tess history -c NAME [-n 20]
   tess audit verify
-  tess plugin install NAME [--from SOURCE] [--sha256 HEX] [--allow-unsigned] [--force [--allow-downgrade]] [--yes]
-  tess plugin list | remove NAME | verify [NAME]
+  tess plugin install NAME [--from SOURCE] [--sha256 HEX] [--allow-unsigned] [--force [--allow-downgrade]] [--yes] [--serve]
+  tess plugin list | remove NAME | verify [NAME] | serve [on|off]
   tess plugin trust PUBLISHER PUBLIC-KEY | untrust PUBLISHER | keys
   tess plugin keygen --out FILE | sign --key FILE DESCRIPTOR
   tess version
@@ -187,7 +187,7 @@ func (a *App) engine(st *store.Store, vault *secrets.Vault, server bool) (*engin
 	loaded, errs := plugins.Load(plugins.Dir(st.Dir()), builtins, a.Version)
 	if server && len(loaded) > 0 {
 		if ps, err := st.PluginSettings(); err != nil || !ps.AllowInServer {
-			fmt.Fprintf(a.Stderr, "tess: %d plugin(s) not loaded: set allow_in_server under [plugins] in config.toml to use them in tess serve\n", len(loaded))
+			fmt.Fprintf(a.Stderr, "tess: %d plugin(s) not loaded: turn them on for tess serve with: tess plugin serve on\n", len(loaded))
 			loaded = nil
 		}
 	}

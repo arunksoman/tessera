@@ -27,7 +27,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ## Simple Icons (database logos)
 
-The PostgreSQL, MySQL, and MariaDB marks are from [Simple Icons](https://simpleicons.org) 15,
+The PostgreSQL, MySQL, MariaDB, SQLite, and DuckDB marks are from [Simple Icons](https://simpleicons.org) 15,
 released under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). The marks
 themselves are trademarks of their owners and are used only to name the database a
 connection uses.

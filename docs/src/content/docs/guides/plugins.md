@@ -10,13 +10,33 @@ PostgreSQL, MySQL, MariaDB, and SQLite are built into `tess`. Other databases co
 ## Install a plugin
 
 ```sh
-tess plugin trust arunksoman "XE8ka9jYYlC5h4yz9AKGxKZb/MgP2BjDXujGKJ4WCZI="   # once per publisher
-tess plugin install duckdb --from github:arunksoman/tessera@duckdb-v__DUCKDB_VERSION__
+tess plugin install duckdb --serve
 tess profile add warehouse --tile duckdb --set path=warehouse.duckdb
 tess query -c warehouse "SELECT 42"
 ```
 
 Before installing, tess shows the plugin's name, version, source, binary URL, SHA-256, and who signed it, and asks you to confirm. Without a terminal, pass `--yes`.
+
+Official plugins need no setup: tess knows the project's signing key, `arunksoman`, and its index at `https://arunksoman.github.io/tessera/plugins/index.json`.
+
+### The web app
+
+`tess serve` loads no plugins until you allow it, because the web app may serve other people. Allow it while installing with `--serve`, or answer yes when the install asks, or at any time:
+
+```sh
+tess plugin serve on     # restart tess serve to load plugins
+tess plugin serve off
+tess plugin serve        # show the setting
+```
+
+This sets `allow_in_server` under `[plugins]` in `config.toml`.
+
+In a container, install each plugin in a list the same way, before starting the server:
+
+```sh
+for p in duckdb; do tess plugin install "$p" --yes --serve; done
+tess serve --addr 0.0.0.0:8080 --behind-proxy
+```
 
 ### Sources
 
@@ -30,7 +50,7 @@ Before installing, tess shows the plugin's name, version, source, binary URL, SH
 | `./path/to/descriptor.json`, `file:PATH` | A descriptor on disk |
 | `./tess-myplugin` | A bare plugin binary, for development |
 
-Without `--from`, tess looks the name up in `config.toml`: first in `[plugins.sources]`, then in each index listed in `[plugins] indexes`:
+Without `--from`, tess looks the name up in `config.toml`, first in `[plugins.sources]`, then in each index listed in `[plugins] indexes`, and last in the official index:
 
 ```toml
 [plugins]
@@ -44,7 +64,7 @@ An index is a JSON file on https mapping names to sources: `{"plugins": {"redis"
 
 ### Trust and signatures
 
-Publishers sign their descriptors with an Ed25519 key. You decide whose keys you trust:
+Publishers sign their descriptors with an Ed25519 key. You decide whose keys you trust. The official key is trusted without being listed; a key you save under the name `arunksoman` replaces it.
 
 ```sh
 tess plugin trust acme "BASE64-PUBLIC-KEY"
