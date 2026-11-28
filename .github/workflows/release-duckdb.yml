@@ -1,8 +1,9 @@
 name: Release DuckDB plugin
 
 # Push an annotated tag like duckdb-v0.1.0 on a commit in main. The tag's message becomes the
-# release notes. Users install the release with:
-#   tess plugin install duckdb --from github:arunksoman/tessera@duckdb-v0.1.0
+# release notes. The docs site is then rebuilt, which points the official plugin index at the new
+# release, so users install it with:
+#   tess plugin install duckdb
 # The release is never marked latest, because the latest release of this repository is tess.
 #
 # Needs the repository secret TESSERA_PLUGIN_SIGNING_KEY: the private key file from
@@ -92,3 +93,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --notes-from-tag --latest=false --title "DuckDB plugin $VERSION"
+
+  # The docs build writes the official plugin index from the newest duckdb-v tag. It runs from main,
+  # which the Pages environment allows, and the tag is on main, so the build sees it.
+  index:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # start the docs workflow
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run docs.yml --repo "$GITHUB_REPOSITORY" --ref main

@@ -1,14 +1,13 @@
 # DuckDB plugin
 
-Lets tess open [DuckDB](https://duckdb.org) database files. It is a separate program, which tess starts and talks to over standard input and output.
+Lets tess open [DuckDB](https://duckdb.org) database files and in-memory databases. It is a separate program, which tess starts and talks to over standard input and output.
 
 DuckDB is a plugin rather than part of tess because its Go driver needs cgo, and tess is built without it. DuckDB is linked into the plugin binary, so you install nothing else. On Linux the binary uses the system's glibc and `libstdc++`.
 
 ## Install
 
 ```sh
-tess plugin trust arunksoman "PUBLIC-KEY"   # once; the key is in the release notes
-tess plugin install duckdb --from github:arunksoman/tessera@duckdb-v0.1.0
+tess plugin install duckdb --serve   # --serve also lets tess serve load it
 tess profile add warehouse --tile duckdb --set path=warehouse.duckdb
 tess query -c warehouse "SELECT * FROM duckdb_tables()"
 ```
@@ -17,7 +16,7 @@ Profile fields:
 
 | Field | Meaning |
 |---|---|
-| `path` | The database file. It must exist unless `create` is set. |
+| `path` | The database file. It must exist unless `create` is set. Empty or `:memory:` opens an in-memory database, which lasts as long as the connection. |
 | `create` | `true` creates the file if it is missing. |
 | `external` | `true` lets SQL read and write other files and URLs, for example `read_parquet('data/*.parquet')` or `COPY ... TO`. Off by default. |
 

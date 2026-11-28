@@ -138,11 +138,12 @@ tess plugin remove redis
 DuckDB is an official plugin from this repository, released separately from tess because its driver needs cgo. DuckDB is linked into the plugin, so nothing else needs installing. See [plugins/duckdb](plugins/duckdb/README.md).
 
 ```sh
-tess plugin install duckdb --from github:arunksoman/tessera@duckdb-v0.1.0
+tess plugin install duckdb --serve       # --serve also lets tess serve load plugins
 tess profile add warehouse --tile duckdb --set path=warehouse.duckdb
+tess profile add scratch --tile duckdb    # no path: an in-memory database
 ```
 
-To make `tess plugin install NAME` work without `--from`, map names to sources in `config.toml`:
+Official plugins install by name with no setup: tess trusts the project's signing key and reads its index at `https://arunksoman.github.io/tessera/plugins/index.json`. For other plugins, map names to sources in `config.toml`:
 
 ```toml
 [plugins]
@@ -155,7 +156,7 @@ elasticsearch = "github:acme/tessera-elasticsearch@v0.2.0"
 acme = "PUBLIC-KEY"
 ```
 
-A plugin runs with your permissions and is not sandboxed. tess shows the publisher, source, and SHA-256 and asks before installing, refuses plugins that no trusted key signed unless you pass `--allow-unsigned`, downloads only over https, pins the binary's hash and checks it again before every start, refuses to replace a plugin with an older release unless you pass `--allow-downgrade`, and hands a plugin only the secrets of its own connections. `tess serve` loads no plugins unless `allow_in_server = true` is set under `[plugins]`.
+A plugin runs with your permissions and is not sandboxed. tess shows the publisher, source, and SHA-256 and asks before installing, refuses plugins that no trusted key signed unless you pass `--allow-unsigned`, downloads only over https, pins the binary's hash and checks it again before every start, refuses to replace a plugin with an older release unless you pass `--allow-downgrade`, and hands a plugin only the secrets of its own connections. `tess serve` loads no plugins until you run `tess plugin serve on` or install with `--serve`.
 
 To write a plugin, implement the [`tile`](tile/tile.go) interfaces and call `plugin.Serve` from [`tile/plugin`](tile/plugin/wire.go) in `main`; run [`tiletest`](tile/tiletest/tiletest.go) against it with `tiletest.OutOfProcess`. Publish a `tessera-plugin.json` descriptor in a release, then sign it:
 

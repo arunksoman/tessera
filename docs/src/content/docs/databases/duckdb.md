@@ -1,6 +1,6 @@
 ---
 title: DuckDB
-description: Install the official DuckDB plugin and open DuckDB database files.
+description: Install the official DuckDB plugin and open DuckDB database files or in-memory databases.
 sidebar:
   order: 4
 ---
@@ -10,25 +10,33 @@ DuckDB is an official plugin, built from [`plugins/duckdb`](https://github.com/a
 ## Install
 
 ```sh
-tess plugin trust arunksoman "XE8ka9jYYlC5h4yz9AKGxKZb/MgP2BjDXujGKJ4WCZI="
-tess plugin install duckdb --from github:arunksoman/tessera@duckdb-v__DUCKDB_VERSION__
+tess plugin install duckdb --serve
 tess profile add warehouse --tile duckdb --set path=warehouse.duckdb
 tess query -c warehouse "SELECT * FROM duckdb_tables()"
 ```
 
-Builds exist for Linux amd64 and arm64 (glibc 2.35 or newer, with `libstdc++`), macOS, and Windows amd64. To use DuckDB in the web app, set `allow_in_server = true` under `[plugins]` in `config.toml`. See [Installing plugins](/guides/plugins/) for what the install checks.
+tess finds the newest release in the official index and trusts the project's signing key without any setup. `--serve` also lets the web app load plugins; leave it out to keep DuckDB to the command line and terminal UI, and turn it on later with `tess plugin serve on`. Pin a release with `--from github:arunksoman/tessera@duckdb-v__DUCKDB_VERSION__`.
+
+Builds exist for Linux amd64 and arm64 (glibc 2.35 or newer, with `libstdc++`), macOS, and Windows amd64. See [Installing plugins](/guides/plugins/) for what the install checks.
 
 ## Connection fields
 
 | Field | Meaning |
 |---|---|
-| `path` | The database file. It must exist unless `create` is set. A path containing `?` is refused. |
+| `path` | The database file. It must exist unless `create` is set. A path containing `?` is refused. Leave it empty, or set `:memory:`, for an in-memory database. |
 | `create` | `true` creates the file if it is missing. |
 | `external` | `true` lets SQL read and write other files and URLs, for example `read_parquet('data/*.parquet')` or `COPY ... TO`. Off by default. |
 
 ```sh
 tess profile add lake --tile duckdb --set path=lake.duckdb --set create=true --set external=true
 tess query -c lake --yes "CREATE TABLE trips AS SELECT * FROM read_parquet('trips/*.parquet')"
+```
+
+An in-memory database lives as long as its connection: tables you create stay while tess has the connection open, are shared by its query tabs, and are gone after a reconnect or restart.
+
+```sh
+tess profile add scratch --tile duckdb
+tess query -c scratch "SELECT 42"
 ```
 
 ## Safety

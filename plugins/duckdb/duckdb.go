@@ -38,7 +38,7 @@ func (Tile) Manifest() tile.Manifest {
 		ID: "duckdb", Name: "DuckDB", APIVersion: tile.APIVersion, Version: version, MinTess: minTess, Stability: "beta",
 		Style: tile.Style{Color: "ochre", Glyph: "D"},
 		ConnForm: tile.Form{Fields: []tile.FormField{
-			{Name: "path", Label: "Database file", Type: "file", Required: true},
+			{Name: "path", Label: "Database file (empty for in-memory)", Type: "file"},
 			{Name: "create", Label: "Create the file if it is missing", Type: "bool"},
 			{Name: "external", Label: "Let SQL read and write other files and URLs", Type: "bool"},
 		}},
@@ -49,21 +49,25 @@ func (Tile) Manifest() tile.Manifest {
 // the path from settings at the first '?', so a path holding one is refused. Extensions never
 // install or load on their own, so a view in an untrusted file cannot pull in httpfs to send data
 // out. Unless external is set, SQL cannot touch any file or URL but the database itself.
+// No path, or :memory:, is an in-memory database, which lives as long as the connection.
 func dsn(values map[string]string) (string, error) {
-	path := values["path"]
-	if strings.TrimSpace(path) == "" {
-		return "", errors.New("duckdb: no database file")
+	path := strings.TrimSpace(values["path"])
+	if path == ":memory:" {
+		path = ""
 	}
 	if strings.ContainsRune(path, '?') {
 		return "", errors.New("duckdb: a database file name cannot contain '?'")
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	// A missing file is an error unless create is set, so a typo does not make a new database.
-	if _, err := os.Stat(abs); err != nil && values["create"] != "true" {
-		return "", fmt.Errorf("duckdb: %w", err)
+	if path != "" {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return "", err
+		}
+		// A missing file is an error unless create is set, so a typo does not make a new database.
+		if _, err := os.Stat(abs); err != nil && values["create"] != "true" {
+			return "", fmt.Errorf("duckdb: %w", err)
+		}
+		path = abs
 	}
 	q := url.Values{
 		"autoinstall_known_extensions": {"false"},
@@ -73,7 +77,7 @@ func dsn(values map[string]string) (string, error) {
 	if values["external"] != "true" {
 		q.Set("enable_external_access", "false")
 	}
-	return abs + "?" + q.Encode(), nil
+	return path + "?" + q.Encode(), nil
 }
 
 func (Tile) Open(ctx context.Context, cfg tile.ConnConfig, _ tile.Env) (tile.Conn, error) {

@@ -4,8 +4,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/arunksoman/tessera/internal/plugins"
+	"github.com/arunksoman/tessera/internal/store"
 )
 
 func TestPluginTrust(t *testing.T) {
@@ -65,9 +69,12 @@ func TestPluginEndToEnd(t *testing.T) {
 	if r := tess("", "plugin", "install", "kv", "--yes", "--from", bin); r.code != exitError || !strings.Contains(r.err, "--allow-unsigned") {
 		t.Fatalf("unsigned binary: %+v", r)
 	}
-	r := tess("", "plugin", "install", "kv", "--yes", "--allow-unsigned", "--from", bin)
+	r := tess("", "plugin", "install", "kv", "--yes", "--serve", "--allow-unsigned", "--from", bin)
 	if r.code != exitOK || !strings.Contains(r.stdout, "installed kv") || !strings.Contains(r.err, "not signed") {
 		t.Fatalf("%+v", r)
+	}
+	if r := tess("", "plugin", "serve"); !strings.Contains(r.stdout, "on") {
+		t.Fatalf("--serve did not allow plugins in tess serve: %+v", r)
 	}
 	// A plugin that states no stability shows "-" in that column.
 	if r := tess("", "plugin", "list"); !strings.Contains(r.stdout, "kv\tlocal\t-\tunsigned") {
@@ -88,6 +95,53 @@ func TestPluginEndToEnd(t *testing.T) {
 		t.Fatal(r)
 	}
 	if r := tess("", "connect", "cache"); r.code != exitError || !strings.Contains(r.err, "unknown tile") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// Tests never reach the official index over the network.
+func init() { officialIndex = "" }
+
+// With no configuration, installs trust the project's own key and try its index last, after
+// any the user configured; a key the user saved under the same name wins.
+func TestInstallerDefaults(t *testing.T) {
+	in := newInstaller(store.PluginSettings{}, "root", "1.0.0", "https://official/index.json")
+	if in.TrustedKeys[plugins.OfficialPublisher] != plugins.OfficialKey || !slices.Equal(in.Indexes, []string{"https://official/index.json"}) {
+		t.Fatalf("%+v", in)
+	}
+	ps := store.PluginSettings{TrustedKeys: map[string]string{plugins.OfficialPublisher: "mine"}, Indexes: []string{"https://mine"}}
+	in = newInstaller(ps, "root", "1.0.0", "https://official/index.json")
+	if in.TrustedKeys[plugins.OfficialPublisher] != "mine" || !slices.Equal(in.Indexes, []string{"https://mine", "https://official/index.json"}) {
+		t.Fatalf("%+v", in)
+	}
+	if ps.TrustedKeys[plugins.OfficialPublisher] != "mine" || len(ps.Indexes) != 1 {
+		t.Fatal("newInstaller changed the saved settings")
+	}
+	if _, err := plugins.ParseKey(plugins.OfficialKey); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// tess plugin serve turns plugins in tess serve on and off, so nobody edits config.toml by hand.
+func TestPluginServe(t *testing.T) {
+	dir := env(t)
+	allowed := func() bool {
+		b, _ := os.ReadFile(filepath.Join(dir, "config.toml"))
+		return strings.Contains(string(b), "allow_in_server = true")
+	}
+	if r := tess("", "plugin", "serve", "maybe"); r.code != exitUsage {
+		t.Fatalf("%+v", r)
+	}
+	if r := tess("", "plugin", "serve"); r.code != exitOK || !strings.Contains(r.stdout, "off") {
+		t.Fatalf("%+v", r)
+	}
+	if r := tess("", "plugin", "serve", "on"); r.code != exitOK || !allowed() {
+		t.Fatalf("%+v", r)
+	}
+	if r := tess("", "plugin", "serve"); !strings.Contains(r.stdout, "on") {
+		t.Fatalf("%+v", r)
+	}
+	if r := tess("", "plugin", "serve", "off"); r.code != exitOK || allowed() {
 		t.Fatalf("%+v", r)
 	}
 }

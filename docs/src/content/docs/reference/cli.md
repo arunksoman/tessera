@@ -102,16 +102,18 @@ A non-loopback address needs TLS or `--behind-proxy`. See [Run tess serve on a s
 
 | Command | Meaning |
 |---|---|
-| `tess plugin install NAME [--from SOURCE]` | Install a plugin. Without `--from`, looks the name up in `config.toml`. |
+| `tess plugin install NAME [--from SOURCE]` | Install a plugin. Without `--from`, looks the name up in `config.toml`, then in the official index. |
 | `  --sha256 HEX` | Also require the binary to have this hash |
 | `  --allow-unsigned` | Allow a descriptor or binary with no signature |
 | `  --force` | Replace an installed plugin |
 | `  --allow-downgrade` | With `--force`, allow an older or incomparable version |
 | `  --yes` | Do not ask; required without a terminal |
+| `  --serve` | Also let `tess serve` load plugins, like `tess plugin serve on` |
 | `tess plugin list` | Installed plugins: name, version, stability, signer, source |
 | `tess plugin remove NAME` | Uninstall |
 | `tess plugin verify [NAME]` | Check installed binaries against their pinned hashes |
-| `tess plugin trust PUBLISHER KEY` | Trust a publisher's Ed25519 public key |
+| `tess plugin serve [on\|off]` | Let `tess serve` load plugins, stop it, or show the setting |
+| `tess plugin trust PUBLISHER KEY` | Trust a publisher's Ed25519 public key; the official key is trusted already |
 | `tess plugin untrust PUBLISHER` | Stop trusting it |
 | `tess plugin keys` | List trusted publishers |
 | `tess plugin keygen --out FILE` | Create a signing key; prints the public key |

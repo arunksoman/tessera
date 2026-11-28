@@ -1,5 +1,6 @@
 // @ts-check
 import { execSync } from 'node:child_process';
+import { writeFileSync, mkdirSync } from 'node:fs';
 import { defineConfig } from 'astro/config';
 import { unified } from '@astrojs/markdown-remark';
 import starlight from '@astrojs/starlight';
@@ -14,18 +15,36 @@ const logoIcons = { ...logos, icons: Object.fromEntries(usedLogos.map((n) => [n,
 
 // The newest release tag matching pattern, without its prefix, so install commands name a real
 // release. The docs workflow fetches tags; a checkout without them falls back to a placeholder.
-function latest(pattern, prefix, fallback) {
+function latest(pattern, prefix) {
 	try {
 		const tag = execSync(`git describe --tags --abbrev=0 --match "${pattern}"`, { stdio: ['ignore', 'pipe', 'ignore'] });
 		return tag.toString().trim().slice(prefix.length);
 	} catch {
-		return fallback;
+		return '';
 	}
 }
+const duckdb = process.env.DUCKDB_VERSION || latest('duckdb-v[0-9]*', 'duckdb-v');
 const vars = {
-	__TESS_VERSION__: process.env.TESS_VERSION || latest('v[0-9]*', 'v', '0.5.0'),
-	__DUCKDB_VERSION__: process.env.DUCKDB_VERSION || latest('duckdb-v[0-9]*', 'duckdb-v', '0.5.0')
+	__TESS_VERSION__: process.env.TESS_VERSION || latest('v[0-9]*', 'v') || '0.5.0',
+	__DUCKDB_VERSION__: duckdb || '0.5.0'
 };
+
+// The official plugin index tess reads when a plugin is installed by name alone. It is written
+// only when the release is known, so a checkout without tags never points tess at a placeholder.
+function pluginIndex() {
+	return {
+		name: 'plugin-index',
+		hooks: {
+			'astro:build:done': ({ dir }) => {
+				if (!duckdb) return;
+				const out = new URL('plugins/', dir);
+				mkdirSync(out, { recursive: true });
+				const index = { plugins: { duckdb: `github:arunksoman/tessera@duckdb-v${duckdb}` } };
+				writeFileSync(new URL('index.json', out), JSON.stringify(index, null, 2) + '\n');
+			}
+		}
+	};
+}
 
 // Fills in release versions in text and code, and puts the site base in front of
 // root-relative links, which Markdown would otherwise leave pointing outside the site.
@@ -66,6 +85,7 @@ export default defineConfig({
 				{ label: 'Reference', items: [{ autogenerate: { directory: 'reference' } }] },
 				{ label: 'Project', items: [{ autogenerate: { directory: 'project' } }] }
 			]
-		})
+		}),
+		pluginIndex()
 	]
 });

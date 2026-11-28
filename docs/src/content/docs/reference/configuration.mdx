@@ -47,7 +47,7 @@ tess tui local
 
 ## config.toml
 
-You do not need to create `config.toml`. tess writes it the first time you add a profile or change a setting, and works without one until then. To set something by hand, such as `allow_in_server`, open the existing file in the config directory and edit it; create it there only if it does not exist yet.
+You do not need to create `config.toml`. tess writes it the first time you add a profile or change a setting, and works without one until then. To set something by hand, open the existing file in the config directory and edit it; create it there only if it does not exist yet.
 
 <Aside type="caution" title="tess rewrites the whole file">
 Whenever tess saves a profile or a setting, it writes `config.toml` again from what it understood. **Comments are dropped, and so are keys tess does not know, including misspelled ones**: `allow_in_sever = true` is ignored without a warning, and gone after the next save. After a hand edit, check that tess sees it, for example with `tess profile list`.
@@ -62,7 +62,7 @@ theme = "dark"          # TUI theme: "light", "dark", or empty to follow the ter
 history_keep = 10000    # newest history entries kept; 0 means the default, 10,000
 
 [plugins]
-allow_in_server = false                                         # let tess serve load plugins
+allow_in_server = false                                         # let tess serve load plugins; tess plugin serve on|off
 indexes = ["https://example.com/tessera-plugins/index.json"]   # name lookups for install
 
 [plugins.sources]

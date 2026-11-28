@@ -3,7 +3,7 @@
 	import { app } from '#lib/state.svelte.ts';
 	let { tile, size = 18, all = false }: { tile: string; size?: number; all?: boolean } = $props();
 	const t = $derived(app.tile(tile));
-	// Built-in tiles show their database's logo; plugins keep the colour square and glyph.
+	// Built-in tiles and official plugins show their database's logo; others keep the colour square and glyph.
 	const logos = $derived((tileBrands[tile] ?? []).slice(0, all ? undefined : 1));
 </script>
 
