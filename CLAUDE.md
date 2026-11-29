@@ -42,6 +42,7 @@ go test ./internal/tiles/sqlite/
 docker compose --profile matrix up -d --wait --build     # adds the oldest supported versions
 TESSERA_TEST_MATRIX=1 go test -tags integration ./internal/tiles/...
 
+scripts/bench-compare.sh [BASE]                   # benchmarks against origin/main, as CI runs them; about 5 minutes
 scripts/test-modes.sh                             # sockets, TLS modes, client certificates, auth plugins; needs Docker
 
 # One test or conformance case

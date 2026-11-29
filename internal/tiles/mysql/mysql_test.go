@@ -1,8 +1,13 @@
 package mysql
 
 import (
+	"context"
+	sqldriver "database/sql/driver"
+	"errors"
 	"strings"
 	"testing"
+
+	driver "github.com/go-sql-driver/mysql"
 
 	"github.com/arunksoman/tessera/tile"
 )
@@ -76,3 +81,38 @@ func TestConfigSocketSkipsTLS(t *testing.T) {
 }
 
 var _ tile.KeyDescriber = tree{}
+
+type flakyConnector struct {
+	sqldriver.Connector
+	errs  []error
+	calls int
+}
+
+func (f *flakyConnector) Connect(context.Context) (sqldriver.Conn, error) {
+	f.calls++
+	if f.calls <= len(f.errs) {
+		return nil, f.errs[f.calls-1]
+	}
+	return nil, nil
+}
+
+func TestRetryLogin(t *testing.T) {
+	malformed, denied := driver.ErrMalformPkt, errors.New("access denied")
+	for _, c := range []struct {
+		errs  []error
+		calls int
+		want  error
+	}{
+		{nil, 1, nil},
+		{[]error{malformed, malformed}, 3, nil},
+		// A refused password is never tried twice, which could lock an account.
+		{[]error{denied, denied}, 1, denied},
+		{[]error{malformed, denied, denied}, 2, denied},
+		{[]error{malformed, malformed, malformed, malformed, malformed}, 4, malformed},
+	} {
+		f := &flakyConnector{errs: c.errs}
+		if _, err := (retryLogin{f}).Connect(context.Background()); !errors.Is(err, c.want) || f.calls != c.calls {
+			t.Errorf("%v: %d calls, %v", c.errs, f.calls, err)
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -45,6 +46,7 @@ type Harness struct {
 // Run runs the conformance suite.
 func Run(t *testing.T, h Harness) {
 	t.Run("Stream", func(t *testing.T) { testStream(t, h) })
+	t.Run("StreamMemory", func(t *testing.T) { testStreamMemory(t, h) })
 	t.Run("Lossless", func(t *testing.T) { testLossless(t, h) })
 	t.Run("BindArgs", func(t *testing.T) { testBindArgs(t, h) })
 	t.Run("Summary", func(t *testing.T) { testSummary(t, h) })
@@ -285,6 +287,53 @@ func waitNotRunning(t *testing.T, c tile.Conn, h Harness, stmt string) {
 			t.Fatalf("%q is still running on the server", stmt)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// testStreamMemory checks that a result is never collected: what stays live after a garbage
+// collection is as small late in a long result as early in it.
+func testStreamMemory(t *testing.T, h Harness) {
+	const rows, every, slack = 500_000, 100_000, 8 << 20
+	s := session(t, h.Open(t), tile.SessionOptions{})
+	ctx := context.Background()
+	st, err := s.Execute(ctx, tile.Request{Text: h.ManyRowsSQL(rows)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	live := func() uint64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	var first, most uint64
+	seen, next := 0, every
+	for {
+		f, err := st.Next(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Done != nil {
+			break
+		}
+		if f.Batch == nil {
+			continue
+		}
+		if seen += f.Batch.Rows; seen >= next {
+			next += every
+			now := live()
+			if first == 0 {
+				first = now
+			}
+			most = max(most, now)
+		}
+	}
+	if seen != rows {
+		t.Fatalf("read %d rows", seen)
+	}
+	if most > first+slack {
+		t.Fatalf("live heap grew from %d to %d KiB over %d rows", first>>10, most>>10, rows)
 	}
 }
 

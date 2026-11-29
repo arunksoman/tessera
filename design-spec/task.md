@@ -55,7 +55,8 @@ Each result can change the design. Results are in [spike-results.md](spike-resul
 - [x] Add `osv-scanner` once npm dependencies exist
 - [x] Add the dependency allowlist check
 - [x] Add the `docker compose` database matrix behind `//go:build integration`
-- [ ] Add benchmarks with `benchstat`, and fail CI on a regression over 10%
+- [x] Add benchmarks with `benchstat`, and fail CI on a regression over 10% (`scripts/bench-compare.sh`; a regression must be measured twice)
+- [x] Memory test while streaming, in the conformance suite, so every tile runs it
 
 ### Tile contract
 
