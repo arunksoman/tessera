@@ -134,9 +134,9 @@ Design section 3. Built before the contract is frozen, so plugins built now may 
 ### PostgreSQL tile
 
 - [x] Connect over TCP, verifying TLS by default
-- [ ] Test Unix socket, all `sslmode` values, and client certificates against a TLS-enabled server
+- [x] Test Unix socket, all `sslmode` values, and client certificates against a TLS-enabled server (`scripts/test-modes.sh`)
 - [x] SCRAM auth, tested against PostgreSQL 14 and 18
-- [ ] Test MD5, cert, and peer auth
+- [x] Test MD5, cert, and peer auth
 - [ ] Token helper passwords
 - [x] Streaming execution with `ResultReader` in text format
 - [x] Object tree: schema, table, view, plus columns and indexes through `Describe`
@@ -155,9 +155,9 @@ Design section 3. Built before the contract is frozen, so plugins built now may 
 ### MySQL and MariaDB tile
 
 - [x] Connect over TCP, with all five TLS modes tested against a self-signed server
-- [ ] Test Unix socket, client certificates, and a successful `VERIFY_IDENTITY` with a trusted CA
+- [x] Test Unix socket, client certificates, and a successful `VERIFY_IDENTITY` with a trusted CA
 - [x] `caching_sha2` (MySQL) and `native` (MariaDB) auth
-- [ ] Test `sha256` and `client_ed25519` auth
+- [x] Test `sha256` and `client_ed25519` auth
 - [ ] Token helper passwords
 - [x] Refuse `mysql_clear_password` without TLS, and keep `allowAllFiles=false`
 - [x] Streaming execution with `sql.RawBytes`

@@ -34,6 +34,17 @@ tess profile add local --tile mysql --host 127.0.0.1 --user root --tls DISABLED 
 tess profile add sock --tile mysql --socket /run/mysqld/mysqld.sock --user me --password-stdin
 ```
 
+## Tested connection modes
+
+Each is tested against a real MySQL 8.0 and 8.4 and MariaDB 10.11 and 11.4, including that it is refused when it should be:
+
+- Unix socket, on MariaDB also with `unix_socket` authentication.
+- All five TLS modes, with a trusted CA, an untrusted CA, and a certificate for another host.
+- Client certificates, with `REQUIRE X509` and `REQUIRE SUBJECT`.
+- `caching_sha2_password` and `sha256_password` on MySQL, `ed25519` on MariaDB, and `mysql_native_password`, with and without TLS.
+
+Not tested: `PREFERRED` falling back to a server without TLS, encrypted client keys, MySQL's `auth_socket`, LDAP, Kerberos, and cloud login tokens.
+
 ## What works
 
 - **Tree:** databases, then tables, views, and routines with their parameters.
