@@ -187,6 +187,16 @@ func TestModes(t *testing.T) {
 					got = tls
 				}
 			}
+			if c.name == "ed25519" {
+				// 1 challenge in 256 ends in a zero byte, which the driver mishandles.
+				for range 1500 {
+					conn, err := Tile{}.Open(context.Background(), tile.ConnConfig{Values: v}, env)
+					if err != nil {
+						t.Fatal(err)
+					}
+					conn.Close()
+				}
+			}
 			if got != c.want {
 				t.Fatalf("connected with %s, want %s", got, c.want)
 			}
