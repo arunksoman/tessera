@@ -80,10 +80,20 @@ func dsn(values map[string]string) (string, error) {
 	return path + "?" + q.Encode(), nil
 }
 
-func (Tile) Open(ctx context.Context, cfg tile.ConnConfig, _ tile.Env) (tile.Conn, error) {
+func (Tile) Open(ctx context.Context, cfg tile.ConnConfig, env tile.Env) (tile.Conn, error) {
 	name, err := dsn(cfg.Values)
 	if err != nil {
 		return nil, err
+	}
+	if env.Files != nil {
+		if cfg.Values["external"] == "true" {
+			return nil, errors.New("duckdb: this tess limits which files connections reach, so SQL cannot be let reach others")
+		}
+		if p := strings.TrimSpace(cfg.Values["path"]); p != "" && p != ":memory:" {
+			if err := env.Files.Check(p); err != nil {
+				return nil, fmt.Errorf("duckdb: %w", err)
+			}
+		}
 	}
 	db, err := sql.Open("duckdb", name)
 	if err != nil {
@@ -99,11 +109,9 @@ func (Tile) Open(ctx context.Context, cfg tile.ConnConfig, _ tile.Env) (tile.Con
 
 type conn struct{ db *sql.DB }
 
-// Capabilities leaves out server-side read-only: DuckDB sets access mode for the whole database
-// when it opens, not per connection, so read-only rests on the engine's gate.
 func (c *conn) Capabilities() tile.Capabilities {
 	on := tile.CapInfo{Supported: true}
-	return tile.Capabilities{tile.CapTxMulti: on, tile.CapTxDDL: on, tile.CapCancel: on, tile.CapStream: on}
+	return tile.Capabilities{tile.CapTxMulti: on, tile.CapTxDDL: on, tile.CapCancel: on, tile.CapStream: on, tile.CapReadOnly: on}
 }
 
 func (c *conn) Language() tile.Language { return sqlish.DuckDB.Language() }
@@ -114,15 +122,73 @@ func (c *conn) Ping(ctx context.Context) error { return c.db.PingContext(ctx) }
 
 func (c *conn) Close() error { return c.db.Close() }
 
-func (c *conn) Session(ctx context.Context, _ tile.SessionOptions) (tile.Session, error) {
+func (c *conn) Session(ctx context.Context, opt tile.SessionOptions) (tile.Session, error) {
 	sc, err := c.db.Conn(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &session{sc: sc}, nil
+	return &session{sc: sc, readOnly: opt.ReadOnly}, nil
 }
 
-type session struct{ sc *sql.Conn }
+// session keeps read-only with transactions: DuckDB sets a database's access mode when it opens
+// the file, for every connection, but a transaction can be read-only on its own, and DuckDB then
+// refuses to write to any database. So a read-only session runs every statement in one.
+type session struct {
+	sc       *sql.Conn
+	readOnly bool
+	txid     int64 // the transaction a read-only session's user opened, or 0
+}
+
+const beginReadOnly = "BEGIN TRANSACTION READ ONLY"
+
+func (s *session) currentTx(ctx context.Context) (id int64, err error) {
+	err = s.sc.QueryRowContext(ctx, "SELECT txid_current()").Scan(&id)
+	return id, err
+}
+
+// enter returns the text to run so that it stays read-only, and a function to call when it has
+// ended, with whether it started at all.
+func (s *session) enter(ctx context.Context, text string, tx tile.TxEffect) (string, func(started bool), error) {
+	if !s.readOnly {
+		return text, func(bool) {}, nil
+	}
+	if len(sqlish.DuckDB.Split(text)) > 1 {
+		return "", nil, errors.New("duckdb: a read-only session runs one statement at a time")
+	}
+	after := context.WithoutCancel(ctx)
+	if s.txid != 0 {
+		// Asks DuckDB whether the user's transaction is still open, rather than trusting that every
+		// way to end one was recognised. An error means it failed and waits for a rollback.
+		if id, err := s.currentTx(ctx); err != nil || id == s.txid {
+			if tx == tile.TxEnd {
+				return text, func(bool) { s.txid = 0 }, nil
+			}
+			return text, func(bool) {}, nil
+		}
+		s.txid = 0
+	}
+	if tx == tile.TxBegin {
+		return beginReadOnly, func(started bool) {
+			if !started {
+				return
+			}
+			id, err := s.currentTx(after)
+			if err != nil {
+				s.sc.ExecContext(after, "ROLLBACK")
+			}
+			s.txid = id
+		}, nil
+	}
+	if _, err := s.sc.ExecContext(ctx, beginReadOnly); err != nil {
+		s.sc.ExecContext(after, "ROLLBACK") // a transaction left open by a COMMIT that failed
+		return "", nil, err
+	}
+	return text, func(bool) {
+		if _, err := s.sc.ExecContext(after, "COMMIT"); err != nil {
+			s.sc.ExecContext(after, "ROLLBACK")
+		}
+	}, nil
+}
 
 // Close discards the connection rather than resetting it: temporary tables, attached databases,
 // and settings all live on it, and opening a new one costs little in process.
@@ -162,10 +228,17 @@ func bind(vs []tile.Value) []any {
 
 func (s *session) Execute(ctx context.Context, req tile.Request) (tile.ResultStream, error) {
 	st := &stream{ctx: ctx, class: sqlish.DuckDB.Classify(req.Text)}
+	text, leave, err := s.enter(ctx, req.Text, st.class.Tx)
+	if err != nil {
+		return nil, st.mapErr(err)
+	}
+	st.leave = leave
+	text, st.json = s.exactJSON(ctx, text, st.class)
 	// The driver interrupts the statement when ctx ends, and the statement runs in this process,
 	// so a call that has returned has stopped.
-	rows, err := s.sc.QueryContext(ctx, req.Text, bind(req.Args)...)
+	rows, err := s.sc.QueryContext(ctx, text, bind(req.Args)...)
 	if err != nil {
+		leave(false)
 		return nil, st.mapErr(err)
 	}
 	st.rows = rows
@@ -175,6 +248,8 @@ func (s *session) Execute(ctx context.Context, req tile.Request) (tile.ResultStr
 type stream struct {
 	ctx      context.Context
 	class    tile.Classification
+	leave    func(started bool) // ends a read-only session's own transaction
+	json     []duckdb.TypeInfo  // the original column types, if exactJSON wrapped the statement
 	rows     *sql.Rows
 	fields   []tile.Field
 	vals     []any
@@ -210,6 +285,9 @@ func (st *stream) Next(context.Context) (tile.Frame, error) {
 		for i, t := range types {
 			st.fields[i] = tile.Field{Name: t.Name(), NativeType: t.DatabaseTypeName(), Kind: kindOf(t.DatabaseTypeName())}
 			st.dest[i] = &st.vals[i]
+			if st.json != nil && st.json[i] != nil && st.json[i].Alias() == "JSON" {
+				st.fields[i].NativeType, st.fields[i].Kind = "JSON", tile.KindJSON
+			}
 		}
 		if st.pending = st.rows.Next(); st.pending {
 			if err := st.rows.Scan(st.dest...); err != nil {
@@ -266,6 +344,9 @@ func (st *stream) batch() (tile.Frame, error) {
 			// Earlier cells keep the old array if append reallocates, so they stay valid.
 			from := len(st.arena)
 			var kind tile.ValueKind
+			if st.json != nil {
+				v = rawJSON(v, st.json[i])
+			}
 			st.arena, kind = appendValue(st.arena, st.fields[i], v)
 			cell := tile.Value{Kind: kind}
 			if kind != tile.KindNull {
@@ -285,6 +366,7 @@ func (st *stream) done(sum *tile.ResultSummary) (tile.Frame, error) {
 	if closeErr := st.rows.Close(); err == nil {
 		err = closeErr
 	}
+	st.leave(true)
 	if err != nil {
 		return tile.Frame{}, st.mapErr(err)
 	}
@@ -297,7 +379,9 @@ func (st *stream) Close() error {
 		return nil
 	}
 	st.finished = true
-	return st.rows.Close()
+	err := st.rows.Close()
+	st.leave(true)
+	return err
 }
 
 // kindOf maps a DuckDB type name to a value kind.
@@ -357,6 +441,8 @@ func appendValue(b []byte, f tile.Field, v any) ([]byte, tile.ValueKind) {
 		return appendTime(b, f.NativeType, v), tile.KindTime
 	case duckdb.Interval:
 		return append(b, intervalText(v)...), tile.KindOther
+	case json.RawMessage:
+		return append(b, v...), tile.KindJSON
 	}
 	// Lists, structs, maps, unions, and JSON arrive as Go values and leave as JSON.
 	j, err := json.Marshal(jsonable(v))
@@ -479,8 +565,6 @@ func intervalText(v duckdb.Interval) string {
 }
 
 // jsonable replaces values JSON would lose or garble inside lists, structs, and maps.
-// shortcut: the driver decodes JSON columns into float64 before this sees them, so integers in
-// JSON beyond 2^53 lose digits in query results; browsing casts JSON to text and is exact.
 func jsonable(v any) any {
 	switch v := v.(type) {
 	case []any:

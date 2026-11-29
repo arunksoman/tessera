@@ -8,7 +8,7 @@ Status: November 2026. This reviews the `tile` contract ([tile/tile.go](../tile/
 
 **Later:** vector, graph, spatial, time-series, and wide-column databases. They are covered only in [Later families](#later-families), so that today's choices do not block them.
 
-No plugin has been published, so the contract can still change freely. It stays `v0`.
+Plugins are published: the official DuckDB plugin since November 2026. The contract stays `v0` and can still change, but a change now has to keep published plugins working, or bump `tile.APIVersion`. `v1` follows the ClickHouse, MongoDB, and Elasticsearch plugins.
 
 ## What changed
 
@@ -49,7 +49,7 @@ Ordered by how soon a Redis or MongoDB tile would hit each one.
 
 ## Open: OLAP
 
-1. **Huge results.** The encrypted spool and the "truncated at N rows" cap (task.md, Engine) are not built yet. Analytical queries need them most.
+1. **Huge results.** The "truncated at N rows" cap and the memory budget exist. The encrypted spool, for scrolling past the cap, does not, and is planned after 1.0.
 2. **Cancel.** Every OLAP tile must stop work on the server when cancelled (ClickHouse `KILL QUERY`, for example), as the MySQL tile does. `tiletest`'s `CancelStopsServer` already enforces this for every tile.
 3. **Costly metadata.** `Layout.Estimate` should come from system tables, never from `count(*)`, and the tree should page partitions. This is guidance for tiles, not a contract change.
 4. **Plugin throughput.** The JSON protocol tops out at about 517k one-column rows per second ([spike-results.md](spike-results.md)), which is probably too slow for wide analytical results. OLAP tiles may need to be built in, or the protocol may need a binary batch encoding.
@@ -57,8 +57,7 @@ Ordered by how soon a Redis or MongoDB tile would hit each one.
 ## Open: plugins
 
 - `Env.Dial` (SSH tunnels) and the `Completer` facet do not cross the plugin protocol yet.
-- Downgrade protection for signed releases is not built.
-- There is no official index or publisher key.
+- Built since this review: downgrade protection (`--allow-downgrade`), the official index, and the publisher key.
 - The host supports exactly one tile API version. Design section 3 promises N and N−1 for a year once `v1` exists, so the handshake should then accept a range.
 
 ## Later families

@@ -44,6 +44,7 @@ type Engine struct {
 	vault *secrets.Vault
 	actor string
 	tiles map[string]tile.Tile
+	files *tile.FileLimit
 }
 
 func New(st *store.Store, vault *secrets.Vault, actor string, tiles ...tile.Tile) *Engine {
@@ -59,6 +60,9 @@ func (e *Engine) Tile(id string) (tile.Tile, bool) {
 	t, ok := e.tiles[id]
 	return t, ok
 }
+
+// LimitFiles bounds the files that connections opened from now on may reach.
+func (e *Engine) LimitFiles(l *tile.FileLimit) { e.files = l }
 
 // Conn is an open profile.
 type Conn struct {
@@ -79,7 +83,7 @@ func (e *Engine) Open(ctx context.Context, profile string) (*Conn, error) {
 	if !ok {
 		return nil, fmt.Errorf("profile %q uses unknown tile %q", p.Name, p.Tile)
 	}
-	env := tile.Env{Secret: func(_ context.Context, name string) ([]byte, error) {
+	env := tile.Env{Files: e.files, Secret: func(_ context.Context, name string) ([]byte, error) {
 		return e.vault.Get(SecretName(p.Name, name))
 	}}
 	c, err := t.Open(ctx, tile.ConnConfig{Values: p.Values}, env)

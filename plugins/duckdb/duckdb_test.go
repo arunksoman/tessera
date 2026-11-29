@@ -381,3 +381,173 @@ func TestSessionStateDoesNotLeak(t *testing.T) {
 		}
 	}
 }
+
+// JSON leaves as the stored text: integers past 2^53, key order, duplicate keys, and number
+// spelling would all be lost by decoding it.
+func TestJSONIsExact(t *testing.T) {
+	s := newSession(t, openPath(t, Tile{}, fixtureDB(t)))
+	const doc = `{"z": 12345678901234567890, "a": 1.10, "a": 9007199254740993, "h": "x"}`
+	const compact = `{"z":12345678901234567890,"a":1.10,"a":9007199254740993,"h":"x"}`
+	exec(t, s, `CREATE TABLE j (doc JSON, l JSON[], st STRUCT(d JSON), m MAP(VARCHAR, JSON))`)
+	exec(t, s, `INSERT INTO j VALUES ('`+doc+`', ['`+doc+`'::JSON, 'null'::JSON, NULL], {'d': '`+doc+`'::JSON}, MAP {'k': '`+doc+`'::JSON})`)
+	r := exec(t, s, `SELECT doc, '9007199254740993'::JSON, '"text"'::JSON, 'null'::JSON, NULL::JSON, l, st, m FROM j`)
+	want := []string{doc, "9007199254740993", `"text"`, "null", "", "[" + compact + ",null,null]", `{"d":` + compact + `}`, `{"k":` + compact + `}`}
+	if got := texts(r.rows[0]); !slices.Equal(got, want) {
+		t.Fatalf("json =\n%q\nwant\n%q", got, want)
+	}
+	for i, v := range r.rows[0] {
+		if want := tile.KindJSON; i != 4 && v.Kind != want {
+			t.Errorf("column %d: kind %d", i, v.Kind)
+		}
+	}
+	if r.fields[0].NativeType != "JSON" || r.fields[0].Name != "doc" {
+		t.Errorf("field = %+v", r.fields[0])
+	}
+	// However the statement is written, including one that writes, and runs once.
+	for _, c := range []struct {
+		stmt string
+		args []tile.Value
+		want string
+	}{
+		{stmt: `SELECT doc FROM j -- comment`, want: doc},
+		{stmt: `SELECT doc FROM j;`, want: doc},
+		{stmt: `FROM j SELECT doc`, want: doc},
+		{stmt: `WITH x AS (SELECT doc AS d FROM j) SELECT d AS "a""b" FROM x`, want: doc},
+		{stmt: `SELECT doc, doc FROM j`, want: doc},
+		{stmt: `SELECT doc FROM j WHERE $1 = 'x'`, args: []tile.Value{tile.Text("x")}, want: doc},
+		{stmt: `VALUES ('9007199254740993'::JSON)`, want: "9007199254740993"},
+		{stmt: `INSERT INTO j (doc) VALUES ('9007199254740993') RETURNING doc`, want: "9007199254740993"},
+		{stmt: `UPDATE j SET doc = '9007199254740995' WHERE doc = '9007199254740993' RETURNING doc`, want: "9007199254740995"},
+		{stmt: `DELETE FROM j WHERE doc = '9007199254740995' RETURNING doc`, want: "9007199254740995"},
+	} {
+		if r, err := run(s, c.stmt, c.args...); err != nil || len(r.rows) != 1 || texts(r.rows[0])[0] != c.want {
+			t.Errorf("%s: %v %v", c.stmt, err, r.rows)
+		}
+	}
+	exec(t, s, `CREATE SEQUENCE once`)
+	exec(t, s, `SELECT nextval('once'), doc FROM j`)
+	if got := texts(exec(t, s, `SELECT nextval('once')`).rows[0])[0]; got != "2" {
+		t.Errorf("a wrapped statement ran more than once: %s", got)
+	}
+	r = exec(t, s, `SELECT i, to_json(i) FROM range(300000) t(i) ORDER BY hash(i), i`)
+	plain := exec(t, s, `SELECT i FROM range(300000) t(i) ORDER BY hash(i), i`)
+	for i := range plain.rows {
+		if string(r.rows[i][0].Raw) != string(plain.rows[i][0].Raw) {
+			t.Fatalf("wrapping lost the order at row %d", i)
+		}
+	}
+	// The same text inside a VARCHAR stays a string.
+	if got := texts(exec(t, s, `SELECT ['1'], {'d': '{}'}`).rows[0]); !slices.Equal(got, []string{`["1"]`, `{"d":"{}"}`}) {
+		t.Fatalf("strings = %q", got)
+	}
+}
+
+// A host's file limit also covers DuckDB, whose profile could otherwise open SQL to every file.
+func TestFileLimit(t *testing.T) {
+	for _, tl := range []tile.Tile{Tile{}, tiletest.OutOfProcess(t)} {
+		path := fixtureDB(t)
+		for _, c := range []struct {
+			values map[string]string
+			dir    string
+			ok     bool
+		}{
+			{map[string]string{"path": path}, "", true},
+			{map[string]string{"path": path, "external": "true"}, "", false},
+			{map[string]string{"external": "true"}, "", false},
+			{map[string]string{}, "", true},
+			{map[string]string{"path": ":memory:"}, t.TempDir(), true},
+			{map[string]string{"path": path}, filepath.Dir(path), true},
+			{map[string]string{"path": path}, t.TempDir(), false},
+		} {
+			c2, err := tl.Open(context.Background(), tile.ConnConfig{Values: c.values}, tile.Env{Files: &tile.FileLimit{Dir: c.dir}})
+			if err == nil {
+				c2.Close()
+			}
+			if (err == nil) != c.ok {
+				t.Errorf("%v in %q: %v, want allowed %v", c.values, c.dir, err, c.ok)
+			}
+		}
+	}
+}
+
+// DuckDB itself refuses writes in a read-only session, whatever the statements are.
+func TestReadOnly(t *testing.T) {
+	c, err := open(t, Tile{}, map[string]string{"path": fixtureDB(t), "external": "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := newSession(t, c)
+	exec(t, w, `CREATE TABLE ro (a INT)`)
+	exec(t, w, `INSERT INTO ro VALUES (1)`)
+	s, err := c.Session(context.Background(), tile.SessionOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	other := filepath.ToSlash(filepath.Join(t.TempDir(), "other.duckdb"))
+	writes := []string{`INSERT INTO ro VALUES (2)`, `UPDATE ro SET a = 3`, `DELETE FROM ro`, `DROP TABLE ro`, `CREATE TABLE ro2 (a INT)`,
+		`EXPLAIN ANALYZE INSERT INTO ro VALUES (2)`, `WITH x AS (INSERT INTO ro VALUES (2) RETURNING a) SELECT a FROM x`,
+		`COMMIT; INSERT INTO ro VALUES (2)`, `ROLLBACK; INSERT INTO ro VALUES (2)`, `SET access_mode = 'read_write'`}
+	refuse := func(when string) {
+		t.Helper()
+		for _, stmt := range writes {
+			if _, err := run(s, stmt); err == nil {
+				t.Errorf("%s: ran %s", when, stmt)
+			}
+		}
+		if got := texts(exec(t, w, `SELECT count(*), sum(a) FROM ro`).rows[0]); !slices.Equal(got, []string{"1", "1"}) {
+			t.Fatalf("%s: table now holds %v", when, got)
+		}
+	}
+	refuse("autocommit")
+	for _, begin := range []string{`BEGIN`, `START TRANSACTION`} {
+		for _, end := range []string{`COMMIT`, `ROLLBACK`, `END`, `ABORT`} {
+			exec(t, s, begin)
+			if _, err := run(s, `INSERT INTO ro VALUES (2)`); err == nil {
+				t.Fatalf("%s: wrote", begin)
+			}
+			run(s, end)
+			run(s, `ROLLBACK`)
+			refuse("after " + begin + " " + end)
+		}
+	}
+	run(s, `BEGIN TRANSACTION READ WRITE`)
+	refuse("after asking for a writing transaction")
+	run(s, `ROLLBACK`)
+	// Reads still work, alone and in a transaction, and so do values.
+	exec(t, s, `BEGIN`)
+	if got := texts(exec(t, s, `SELECT a FROM ro`).rows[0])[0]; got != "1" {
+		t.Fatalf("read %s", got)
+	}
+	exec(t, s, `COMMIT`)
+	if got := texts(exec(t, s, `SELECT '9007199254740993'::JSON`).rows[0])[0]; got != "9007199254740993" {
+		t.Fatalf("read %s", got)
+	}
+	// A transaction ended by a statement the language does not know ends is still noticed.
+	for _, stmt := range []string{`PREPARE c AS COMMIT`, `EXECUTE c`, `CALL c()`} {
+		exec(t, s, `BEGIN`)
+		run(s, `PREPARE c AS COMMIT`)
+		run(s, stmt)
+		refuse("in a transaction after " + stmt)
+		run(s, `ROLLBACK`)
+	}
+	// A prepared write and a write to an attached database are refused too.
+	run(s, `PREPARE p AS INSERT INTO ro VALUES (2)`)
+	if _, err := run(s, `EXECUTE p`); err == nil {
+		t.Error("a prepared write ran")
+	}
+	run(s, `ATTACH '`+other+`' AS o`)
+	if _, err := run(s, `CREATE TABLE o.t (a INT)`); err == nil {
+		t.Error("wrote to an attached database")
+	}
+	// Closing a half-read result leaves the session usable.
+	st, err := s.Execute(context.Background(), tile.Request{Text: `SELECT * FROM range(1000000)`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Next(context.Background())
+	st.Close()
+	refuse("after an early close")
+	// Other sessions still write.
+	exec(t, w, `INSERT INTO ro VALUES (2)`)
+}

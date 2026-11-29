@@ -27,6 +27,7 @@ type fakeDB struct {
 	conflict bool
 	stopped  bool
 	failOpen bool
+	files    *tile.FileLimit
 	inserted []tile.Value
 }
 
@@ -76,6 +77,7 @@ func (f fakeTile) Open(ctx context.Context, _ tile.ConnConfig, env tile.Env) (ti
 	f.db.mu.Lock()
 	defer f.db.mu.Unlock()
 	f.db.password = string(pw)
+	f.db.files = env.Files
 	if f.db.failOpen {
 		return nil, context.DeadlineExceeded
 	}

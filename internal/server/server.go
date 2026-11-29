@@ -19,12 +19,14 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/arunksoman/tessera/internal/engine"
+	"github.com/arunksoman/tessera/tile"
 )
 
 // Config says where and how tess serve listens.
@@ -41,6 +43,9 @@ type Config struct {
 	// Assets is the built frontend, served at the root. Without an index.html, a page
 	// says how to build it.
 	Assets fs.FS
+	// FileDir, if set, is the only folder profiles may name files in. A server that is not on
+	// loopback limits SQL to the profile's own file even without it.
+	FileDir string
 	// Engine runs everything behind /api.
 	Engine *engine.Engine
 	// Version is shown in the web app.
@@ -75,6 +80,11 @@ func New(cfg Config) (*Server, error) {
 	}
 	if (cfg.CertFile == "") != (cfg.KeyFile == "") {
 		return nil, errors.New("--tls-cert and --tls-key go together")
+	}
+	if cfg.FileDir != "" {
+		if info, err := os.Stat(cfg.FileDir); err != nil || !info.IsDir() {
+			return nil, fmt.Errorf("--file-dir %q is not a folder", cfg.FileDir)
+		}
 	}
 	if cfg.Assets == nil {
 		return nil, errors.New("no frontend assets")
@@ -114,6 +124,10 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Engine != nil {
 		s.api = newAPI(cfg.Engine)
 		s.api.allowFiles = s.loopback
+		if !s.loopback || cfg.FileDir != "" {
+			s.api.files = &tile.FileLimit{Dir: cfg.FileDir}
+			cfg.Engine.LimitFiles(s.api.files)
+		}
 	}
 	s.maxRows = engine.ResultRows
 	s.scriptHashes = inlineScriptHashes(cfg.Assets)

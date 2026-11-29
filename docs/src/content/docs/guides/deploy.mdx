@@ -32,6 +32,7 @@ tess serve --addr 10.0.0.5:8080 --behind-proxy --allow-host tess.example.com --n
 | `--tls-cert FILE`, `--tls-key FILE` | Serve HTTPS with this PEM certificate and key. |
 | `--behind-proxy` | A TLS-terminating proxy sits in front, so plain HTTP on a non-loopback address is allowed. |
 | `--allow-host NAME` | Also accept `NAME` in the `Host` header. Repeat for each name. |
+| `--file-dir DIR` | Let connections open files, such as SQLite databases and TLS certificates named in the web form, only in `DIR`. |
 | `--no-browser` | Print the sign-in link without opening a browser. |
 
 tess prints the one-time link on standard output. Open it once from your browser.
@@ -39,7 +40,7 @@ tess prints the one-time link on standard output. Open it once from your browser
 The server sets `SameSite=Strict`, `HttpOnly` cookies, checks the origin of every state-changing request, and sends a strict Content Security Policy that allows no inline script or style but its own.
 
 <Aside type="note">
-SQLite file fields and the file picker are answered only by a loopback server, because on a shared server a file path would reach the server's disk.
+The file picker is answered only by a loopback server, and file fields only there or inside `--file-dir`, because on a shared server a file path would reach the server's disk. Off loopback, SQL in a SQLite or DuckDB connection reaches no file but the profile's own, so a DuckDB profile with `external` on is refused.
 </Aside>
 
 ## Container image

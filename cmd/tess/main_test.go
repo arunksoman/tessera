@@ -43,6 +43,7 @@ func TestServeRefusals(t *testing.T) {
 	}{
 		{[]string{"serve", "--addr", "0.0.0.0:0"}, 1, "refusing to serve plain HTTP"},
 		{[]string{"serve", "--tls-cert", "c.pem"}, 1, "--tls-key"},
+		{[]string{"serve", "--file-dir", "no/such/folder"}, 1, "is not a folder"},
 		{[]string{"serve", "extra"}, 2, "serve takes no arguments"},
 		{[]string{"serve", "--nope"}, 2, "flag provided but not defined"},
 		{[]string{"serve", "-h"}, 0, "-allow-host NAME"},

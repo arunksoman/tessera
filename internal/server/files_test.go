@@ -61,3 +61,52 @@ func TestFilesOnlyOnLoopback(t *testing.T) {
 		t.Fatalf("remote: %d", code)
 	}
 }
+
+// Off loopback, a profile may name a file only inside --file-dir, and the engine passes the
+// limit to every tile.
+func TestFileDir(t *testing.T) {
+	dir, outside := t.TempDir(), filepath.Join(t.TempDir(), "x.pem")
+	save := func(f *fixture, ca string) int {
+		return f.call("PUT", "/api/profiles/x", map[string]any{"tile": "fake", "values": map[string]string{"host": "h", "ca": ca}}, nil)
+	}
+	off := Config{Addr: "0.0.0.0:0", BehindProxy: true, AllowedHosts: []string{"127.0.0.1"}}
+	for _, c := range []struct {
+		name        string
+		dir         string
+		offLoopback bool
+		in, out     int
+		limited     bool
+	}{
+		{"loopback", "", false, 200, 200, false},
+		{"loopback with a folder", dir, false, 200, 400, true},
+		{"elsewhere", "", true, 400, 400, true},
+		{"elsewhere with a folder", dir, true, 200, 400, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := Config{}
+			if c.offLoopback {
+				cfg = off
+			}
+			cfg.FileDir = c.dir
+			f := newFixtureAt(t, cfg)
+			f.login()
+			if code := save(f, filepath.Join(dir, "in.pem")); code != c.in {
+				t.Errorf("inside: %d, want %d", code, c.in)
+			}
+			if code := save(f, outside); code != c.out {
+				t.Errorf("outside: %d, want %d", code, c.out)
+			}
+			if code := f.call("PUT", "/api/profiles/y", map[string]any{"tile": "fake", "values": map[string]string{"host": "h"}}, nil); code != 200 {
+				t.Fatalf("no file: %d", code)
+			}
+			conn, err := f.e.Open(t.Context(), "y")
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.Close()
+			if l := f.db.files; (l != nil) != c.limited || (l != nil && l.Dir != c.dir) {
+				t.Errorf("tile got %+v", l)
+			}
+		})
+	}
+}

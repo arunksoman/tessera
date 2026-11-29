@@ -44,10 +44,11 @@ tess query -c scratch "SELECT 42"
 - With `external` off, SQL can reach no file or URL except the database itself, and cannot switch that back on. Turn it on only for files you trust: a view stored in the file runs with the same access.
 - Extensions never install or load on their own, and community extensions are off. Load one yourself with `LOAD`.
 - DuckDB opens a file once per process with one set of settings, so two profiles for the same file need the same `external` choice.
-- DuckDB sets read-only mode for a whole database, not per connection, so a read-only profile is enforced by tess's safety gate, not by DuckDB.
+- A read-only profile is enforced by DuckDB as well as by tess's safety gate: every statement runs in a read-only transaction, in which DuckDB refuses to write to any database. `COPY ... TO` writes a file rather than a database, so with `external` on only the gate stops it.
+- On a `tess serve` that limits files, `external` is refused and the file must be in `--file-dir`. See [Run tess serve on a server](/guides/deploy/).
 
 ## What works
 
-Tree of schemas, tables, and views; browse, inline edit, import, export, and text `EXPLAIN` plans. Values stay exact: integers up to 128 bits, decimals with their full scale, times, intervals, UUIDs, and lists, structs, and maps as JSON.
+Tree of schemas, tables, and views; browse, inline edit, import, export, and text `EXPLAIN` plans. Values stay exact: integers up to 128 bits, decimals with their full scale, times, intervals, UUIDs, and lists, structs, and maps as JSON. JSON values are the stored text, so large integers and key order survive, except inside a `UNION`.
 
-Not yet: the structure designer, macros in the tree, JSON plans, and exact JSON values in query results (browsing a table shows them exactly).
+Not yet: the structure designer, macros in the tree, and JSON plans.

@@ -81,6 +81,7 @@ type Tile interface {
 
 - `Env.Secret(ctx, name)` returns a stored secret such as `"password"`, or empty if none is set. Across the plugin boundary this is a call back to the host, scoped to this connection.
 - `Env.Dial` is the host's dialer for tunnels and dial policy. It is not carried to plugins yet; dial directly for now.
+- `Env.Files`, when not nil, limits the files the connection may reach. If your tile opens files, call `Env.Files.Check(path)` on the profile's file, and refuse any request that reaches another one. Hosts older than this field send nil.
 
 Build your driver's configuration **field by field**. Never accept a connection string from the user, and keep the password out of anything that could appear in an error. Default TLS to verifying the certificate and host name.
 

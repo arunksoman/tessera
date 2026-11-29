@@ -122,7 +122,7 @@ Connection-level requests carry `conn`, the handle from `tile.open`.
 | `stream.next` | `{id}` | `Frame`, or error code `eof` after the last |
 | `stream.close` | `{id}` | none |
 
-`env` in `tile.open` names this connection's environment for `host.secret` calls. Spans in `lang.split` are byte offsets into the UTF-8 text.
+`env` in `tile.open` names this connection's environment for `host.secret` calls. Spans in `lang.split` are byte offsets into the UTF-8 text. `files` in `tile.open`, when present, is the host's file limit (`Env.Files`); ignore it only if your tile opens no files.
 
 ## The method the plugin calls
 

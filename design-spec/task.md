@@ -4,13 +4,13 @@ Implementation checklist for [design.md](design.md). Section numbers below refer
 
 ## Scope
 
-**In:** `tess` CLI and TUI, `tess serve` web app, MySQL/MariaDB, PostgreSQL, and SQLite files. DuckDB files through an official plugin in `plugins/duckdb`, released on its own.
+**In:** `tess` CLI and TUI, `tess serve` web app, MySQL/MariaDB, PostgreSQL, and SQLite files. DuckDB files through an official plugin in `plugins/duckdb`, released on its own. On the way to 1.0: official ClickHouse, MongoDB, and Elasticsearch plugins, and a Helm chart for one administrator. The [roadmap](https://github.com/arunksoman/tessera/issues/85) holds the order.
 
-**Out for now:** Wails desktop, Redis, MongoDB, Elasticsearch, remote libSQL (Turso), query sharing and charts. Redis and Elasticsearch can arrive as installable plugins without changes to `tess`.
+**Out for now:** Wails desktop, Redis, remote libSQL (Turso), query sharing and charts. Redis can arrive as an installable plugin without changes to `tess`. Multi-user `tess serve` comes after 1.0.
 
 **Changes from the design:**
 
-- No internal Redis tile, so the `tile` contract is tested on SQL only. It stays `v0`, and NoSQL may force breaking changes to it later.
+- No internal Redis tile, so the `tile` contract is tested on SQL only. It stays `v0` until the ClickHouse, MongoDB, and Elasticsearch plugins have shipped on it, and NoSQL may force breaking changes to it before then.
 - Third-party plugins were pulled forward from Phase 3, without gRPC: a standard-library JSON protocol over standard input and output (design section 3).
 - No Wails spike, `Transport` abstraction, `go.work`, or `desktop/` module. The HTTP API and SPA stay free of desktop assumptions, so these can be added later.
 
@@ -265,7 +265,7 @@ The grid prototype already follows light and dark themes, tested by `web/spikes/
 - [x] File picker for file fields on a local `tess serve`, which can also name a new database to create on connect
 - [ ] Table rebuild for column type, nullability, default, and key changes
 - [ ] Remote libSQL (Turso) over HTTP
-- [ ] Limit which database files `tess serve` opens when it is not on loopback
+- [x] Limit which database files `tess serve` opens when it is not on loopback: SQL reaches only the profile's file, and `--file-dir` names the one folder for files
 
 ### DuckDB plugin
 
@@ -278,12 +278,13 @@ Design sections 6 and 11. Its own module in `plugins/duckdb`, because the DuckDB
 - [x] CI on Linux, macOS, and Windows, and a release workflow for `duckdb-v*` tags that builds, signs, and publishes a descriptor
 - [x] End-to-end check: `tess` installs the plugin binary and queries a file through it
 - [x] DuckDB logo in the web app
-- [ ] First signed release, with the signing key in the repository secrets
+- [x] First signed release, with the signing key in the repository secrets
 - [ ] Structure designer: columns and indexes (DuckDB has no triggers, so the shared structure tests need a way to skip them)
 - [ ] Macros in the tree as routines
 - [ ] JSON plans, read from `EXPLAIN (FORMAT JSON)`'s second column
-- [ ] Lossless JSON values in query results; the driver decodes JSON into floats, though browsing reads it exactly
-- [ ] Read-only profiles enforced by DuckDB itself, which sets access mode per database rather than per connection
+- [x] Lossless JSON values in query results: a statement that returns JSON is wrapped to cast it to text (not inside a `UNION`)
+- [x] Read-only profiles enforced by DuckDB itself, with a read-only transaction around every statement
+- [x] The host's file limit covers DuckDB: `external` is refused under it
 
 ### Data
 
@@ -338,7 +339,9 @@ Design sections 6 and 11. Its own module in `plugins/duckdb`, because the DuckDB
 
 ### Multi-user
 
-- [ ] User accounts and server-side session revocation
+After 1.0, except the single admin account, which is under Phase 1, Web server.
+
+- [ ] User accounts beyond the single admin of Phase 1 (which brings Argon2id, secure cookies, and the first account), and server-side session revocation
 - [ ] Connection roles: `viewer`, `reader`, `editor`, `admin`, with optional per-role database credentials
 - [ ] OIDC login
 - [ ] Rate limits per IP and account

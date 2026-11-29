@@ -85,7 +85,7 @@ Opens the terminal UI, on a profile or on the connection picker. Needs a termina
 ## tess serve
 
 ```
-tess serve [--addr HOST:PORT] [--tls-cert FILE --tls-key FILE] [--behind-proxy] [--allow-host NAME]... [--no-browser]
+tess serve [--addr HOST:PORT] [--tls-cert FILE --tls-key FILE] [--behind-proxy] [--allow-host NAME]... [--file-dir DIR] [--no-browser]
 ```
 
 | Flag | Meaning |
@@ -94,6 +94,7 @@ tess serve [--addr HOST:PORT] [--tls-cert FILE --tls-key FILE] [--behind-proxy] 
 | `--tls-cert FILE`, `--tls-key FILE` | Serve HTTPS with this PEM certificate and key |
 | `--behind-proxy` | A TLS-terminating proxy sits in front, so plain HTTP on a non-loopback address is allowed |
 | `--allow-host NAME` | Also accept `NAME` in the `Host` header. Repeatable. |
+| `--file-dir DIR` | Let connections open files, such as SQLite databases, only in `DIR` |
 | `--no-browser` | Print the sign-in link without opening a browser |
 
 A non-loopback address needs TLS or `--behind-proxy`. See [Run tess serve on a server](/guides/deploy/).

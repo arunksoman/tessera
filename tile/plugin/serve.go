@@ -225,7 +225,7 @@ func (s *server) open(ctx context.Context, raw json.RawMessage) (any, error) {
 		var reply SecretReply
 		err := s.p.call(ctx, MHostSecret, SecretRequest{Env: envID, Name: name}, &reply)
 		return reply.Value, err
-	}}
+	}, Files: req.Files}
 	c, err := s.t.Open(ctx, req.Config, env)
 	if err != nil {
 		return nil, err
