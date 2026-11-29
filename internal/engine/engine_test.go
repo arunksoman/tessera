@@ -117,7 +117,7 @@ type fixture struct {
 	conn *Conn
 }
 
-func setup(t *testing.T, p store.Profile) fixture {
+func setup(t testing.TB, p store.Profile) fixture {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(dir)
