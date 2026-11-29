@@ -45,7 +45,7 @@ func (k *Console) Run(ctx context.Context, text string, opt RunOptions, sink Sin
 	if err := k.ensureSession(ctx); err != nil {
 		return err
 	}
-	return k.c.runAll(ctx, k.sess, stmts, classes, sink, k.track)
+	return k.runAll(ctx, stmts, classes, opt, sink)
 }
 
 func (k *Console) ensureSession(ctx context.Context) error {
@@ -70,7 +70,7 @@ func (k *Console) ensureSession(ctx context.Context) error {
 
 // track follows the language's account of each statement, so it works for any language with
 // transactions, and stays off for databases without them.
-func (k *Console) track(_ string, class tile.Classification) {
+func (k *Console) track(class tile.Classification) {
 	switch class.Tx {
 	case tile.TxBegin:
 		k.inTx.Store(true)
@@ -173,7 +173,7 @@ func (c *Conn) readOnly(ctx context.Context, req tile.Request, sink func(tile.Fr
 		return err
 	}
 	defer sess.Close()
-	_, _, err = execute(ctx, sess, req, func(_ int, f tile.Frame) error { return sink(f) }, 0)
+	_, _, err = execute(ctx, sess, req, func(_ int, f tile.Frame) error { return sink(f) }, 0, nil)
 	if errors.Is(err, ErrStop) {
 		return nil
 	}
@@ -238,7 +238,7 @@ func (c *Conn) Apply(ctx context.Context, p *Pending, opt RunOptions) error {
 		if req.Text == "" {
 			return nil
 		}
-		_, _, err := execute(ctx, sess, req, func(int, tile.Frame) error { return nil }, 0)
+		_, _, err := execute(ctx, sess, req, func(int, tile.Frame) error { return nil }, 0, nil)
 		return err
 	}
 	if err := control(ctx, p.Plan.Begin); err != nil {
@@ -252,7 +252,7 @@ func (c *Conn) Apply(ctx context.Context, p *Pending, opt RunOptions) error {
 	}
 	for i, st := range p.Plan.Steps {
 		start := time.Now()
-		rows, affected, err := execute(ctx, sess, st.Request, func(int, tile.Frame) error { return nil }, 0)
+		rows, affected, err := execute(ctx, sess, st.Request, func(int, tile.Frame) error { return nil }, 0, nil)
 		if err == nil && st.ExpectRows >= 0 && affected != st.ExpectRows {
 			err = fmt.Errorf("%w: change %d matched %d rows, want %d, so the record changed since it was read; nothing was applied",
 				ErrConflict, i+1, affected, st.ExpectRows)

@@ -15,19 +15,21 @@ import (
 
 // fakeTile records what reaches the "database".
 type fakeTile struct {
-	executed      []string
-	readOnly      []bool
-	secret        string
-	dialled       bool
-	failOn        string
-	closedStream  int
-	closedSession int
-	closedConn    int
-	opens         int
-	pingErr       error
-	affected      *int64
-	lang          tile.Language // sqlish.Postgres when nil
-	tree          tile.ObjectTree
+	executed        []string
+	readOnly        []bool
+	secret          string
+	dialled         bool
+	failOn          string
+	closedStream    int
+	closedSession   int
+	closedConn      int
+	opens           int
+	pingErr         error
+	affected        *int64
+	lang            tile.Language // sqlish.Postgres when nil
+	tree            tile.ObjectTree
+	batches         int  // extra batches before Done
+	blockAfterBatch bool // Next then waits for the context
 }
 
 func (f *fakeTile) Manifest() tile.Manifest { return tile.Manifest{ID: "fake", Name: "Fake"} }
@@ -63,15 +65,17 @@ type fakeSession struct{ f *fakeTile }
 
 func (s fakeSession) Close() error               { s.f.closedSession++; return nil }
 func (s fakeSession) Ping(context.Context) error { return s.f.pingErr }
-func (s fakeSession) Execute(_ context.Context, req tile.Request) (tile.ResultStream, error) {
+func (s fakeSession) Execute(ctx context.Context, req tile.Request) (tile.ResultStream, error) {
 	s.f.executed = append(s.f.executed, req.Text)
 	if s.f.failOn != "" && strings.Contains(req.Text, s.f.failOn) {
 		return nil, errors.New("boom")
 	}
-	return &fakeStream{f: s.f, args: len(req.Args), insert: strings.HasPrefix(req.Text, "INSERT")}, nil
+	return &fakeStream{ctx: ctx, more: s.f.batches, f: s.f, args: len(req.Args), insert: strings.HasPrefix(req.Text, "INSERT")}, nil
 }
 
 type fakeStream struct {
+	ctx    context.Context
+	more   int
 	f      *fakeTile
 	i      int
 	args   int
@@ -80,6 +84,14 @@ type fakeStream struct {
 
 func (s *fakeStream) Close() error { s.f.closedStream++; return nil }
 func (s *fakeStream) Next(context.Context) (tile.Frame, error) {
+	if s.i == 2 && s.f.blockAfterBatch {
+		<-s.ctx.Done()
+		return tile.Frame{}, s.ctx.Err()
+	}
+	if s.i == 2 && s.more > 0 {
+		s.more--
+		s.i--
+	}
 	s.i++
 	switch s.i {
 	case 1:

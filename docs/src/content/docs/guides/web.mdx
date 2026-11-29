@@ -79,9 +79,11 @@ A SQL tab has an editor, a toolbar, and results below. Press `Alt+T` for a new t
 
 Use `Cmd` in place of `Ctrl` on macOS. An empty tab shows this list.
 
-**Results.** Each statement that returns rows gets a result tab. Rows stream into the grid as they arrive, with a count and a cancel button while it runs. A result stops at 50,000 rows or 64 MiB, then the statement is cancelled and the result is marked as truncated; use [`tess query`](/guides/cli/) or an export to get everything. Statements that change rows report how many.
+**Results.** Each statement that returns rows gets a result tab. Rows stream into the grid as they arrive, with a count and a cancel button while it runs. Statements that change rows report how many.
 
-**Export a result** with the *Export result* button, or by right-clicking the grid, as CSV, JSON, or JSON Lines. Numbers keep every digit, and CSV neutralizes spreadsheet formulas.
+**Large results.** A result shows at most 50,000 rows, a run at most 64 MiB, and all tabs together 256 MiB. Past that a read is cancelled on the server and the result is marked as truncated. A statement that changes data, or runs inside an open transaction, is not cancelled: it runs to its end with its remaining rows discarded, and **Cancel** still stops it. To get everything, use *All rows as…* in the export menu or [`tess query`](/guides/cli/).
+
+**Export a result** with the *Export result* button, or by right-clicking the grid, as CSV, JSON, or JSON Lines. Numbers keep every digit, and CSV neutralizes spreadsheet formulas. For a truncated result the menu also offers *All rows as CSV*, *JSON*, and *JSON Lines*, which run the statement again on a separate read-only session and stream every row to a file. The data may have changed since, and the new run does not see the tab's uncommitted changes, temporary tables, or `SET` values. Only statements that read can be exported this way.
 
 **Transactions.** *Auto commit* commits each statement. Switch to *Manual commit* to open a transaction: the tab then shows *transaction open* with **Commit** and **Rollback** buttons, and your statements stay uncommitted until you choose. On MySQL and MariaDB, DDL statements such as `CREATE TABLE` commit an open transaction by themselves, as they do in every client.
 
@@ -89,7 +91,7 @@ Use `Cmd` in place of `Ctrl` on macOS. An empty tab shows this list.
 
 ## Browsing a table
 
-Click a table or view in the tree. Rows load page by page as you scroll, using keyset paging on the primary key where there is one, so deep pages stay fast.
+Click a table or view in the tree. Rows load page by page as you scroll, using keyset paging on the primary key where there is one, so deep pages stay fast. Loading stops at 50,000 rows or 64 MiB, or when all tabs hold 256 MiB; filter to see the rest.
 
 <Screenshot name="web-browse" alt="Browsing the film table with typed column headers and key marks" />
 

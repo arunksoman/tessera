@@ -27,7 +27,8 @@ type (
 		rows [][]tile.Value
 	}
 	truncatedMsg struct {
-		g *grid
+		g         *grid
+		finishing bool
 	}
 	affectedMsg struct {
 		t   *tab
@@ -43,7 +44,7 @@ type (
 		g      *grid
 		t      *tab
 		gen    int
-		rows   int
+		more   bool
 		cursor string
 		err    error
 	}
@@ -73,6 +74,9 @@ func (m *Model) onEvent(msg tea.Msg) (tea.Cmd, bool) {
 	case truncatedMsg:
 		msg.g.truncated = true
 		msg.g.note = fmt.Sprintf("Stopped at %d rows to protect memory. Narrow the query to see the rest.", len(msg.g.rows))
+		if msg.finishing {
+			msg.g.note = fmt.Sprintf("Showing the first %d rows. The statement still runs to its end.", len(msg.g.rows))
+		}
 	case affectedMsg:
 		msg.t.info = count(int(msg.n), "row") + " affected"
 	case runDoneMsg:
@@ -112,32 +116,40 @@ func (m *Model) onRunDone(msg runDoneMsg) tea.Cmd {
 	return nil
 }
 
+// held is what every tab's results count for against the caps.
+func (m *Model) held() int {
+	n := 0
+	for _, t := range m.tabs {
+		for _, g := range t.results {
+			n += g.bytes
+		}
+	}
+	return n
+}
+
 // sinkFor streams one statement after another into new grids, stopping each at the caps.
-func (m *Model) sinkFor(t *tab, title func(int) string) engine.Sink {
+func (m *Model) sinkFor(t *tab, title func(int) string) (engine.Sink, func(int, bool)) {
 	var g *grid
-	var rows, size int
+	budget := engine.NewBudget(engine.ResultRows, min(engine.ResultBytes, max(0, engine.HeldBytes-m.held())))
+	onStop := func(_ int, finishing bool) {
+		m.send(truncatedMsg{g, finishing})
+	}
 	return func(index int, f tile.Frame) error {
 		switch {
 		case f.Schema != nil:
 			g = newGrid(title(index), f.Schema.Fields)
-			rows, size = 0, 0
 			m.send(resultStartMsg{t, g})
 		case f.Batch != nil && g != nil:
-			batch := copyRows(f.Batch, len(g.fields))
-			m.send(rowsMsg{g: g, rows: batch})
-			rows += f.Batch.Rows
-			for _, c := range f.Batch.Cells {
-				size += len(c.Raw)
-			}
-			if rows >= maxGridRows || size >= maxGridBytes {
-				m.send(truncatedMsg{g})
+			keep, cut := budget.Take(index, f.Batch)
+			m.send(rowsMsg{g: g, rows: copyRows(&keep, len(g.fields))})
+			if cut {
 				return engine.ErrStop
 			}
 		case f.Done != nil && f.Done.HasAffected:
 			m.send(affectedMsg{t, f.Done.RowsAffected, f.Done.Tag})
 		}
 		return nil
-	}
+	}, onStop
 }
 
 func (m *Model) confirmFor(ctx context.Context, cs *connState) engine.Confirm {
@@ -209,9 +221,9 @@ func (m *Model) runEditor(script bool) tea.Cmd {
 	t.comp = nil
 	m.status = ""
 	ctx := t.begin(m)
-	opt := engine.RunOptions{Confirm: m.confirmFor(ctx, t.cs)}
+	sink, onStop := m.sinkFor(t, func(i int) string { return fmt.Sprintf("Statement %d", i+1) })
+	opt := engine.RunOptions{Confirm: m.confirmFor(ctx, t.cs), OnStop: onStop}
 	ddl := t.cs.conn.IsDDL(text)
-	sink := m.sinkFor(t, func(i int) string { return fmt.Sprintf("Statement %d", i+1) })
 	m.spawn(func() {
 		err := t.console.Run(ctx, text, opt, sink)
 		m.send(runDoneMsg{t: t, ddl: ddl && err == nil, err: err})
@@ -234,9 +246,15 @@ func (m *Model) explain(asJSON bool) tea.Cmd {
 		format = tile.ExplainJSON
 	}
 	ctx := t.begin(m)
-	sink := m.sinkFor(t, func(int) string { return "Plan" })
+	sink, onStop := m.sinkFor(t, func(int) string { return "Plan" })
 	m.spawn(func() {
-		err := t.cs.conn.Explain(ctx, stmt, format, func(f tile.Frame) error { return sink(0, f) })
+		err := t.cs.conn.Explain(ctx, stmt, format, func(f tile.Frame) error {
+			err := sink(0, f)
+			if errors.Is(err, engine.ErrStop) {
+				onStop(0, false)
+			}
+			return err
+		})
 		m.send(runDoneMsg{t: t, err: err})
 	})
 	return tick()
@@ -444,10 +462,15 @@ func (m *Model) onLayout(msg layoutMsg) tea.Cmd {
 	g.browse.layout = msg.layout
 	fresh := newGrid(g.title, msg.layout.Fields)
 	g.fields, g.widths = fresh.fields, fresh.widths
-	if msg.layout.Note != "" {
-		g.note = "Read-only: " + msg.layout.Note
-	}
+	g.note = layoutNote(msg.layout)
 	return m.loadPage(msg.t, g)
+}
+
+func layoutNote(l tile.Layout) string {
+	if l.Note == "" {
+		return ""
+	}
+	return "Read-only: " + l.Note
 }
 
 // loadPage reads the next page in a worker.
@@ -471,19 +494,29 @@ func (m *Model) loadPage(t *tab, g *grid) tea.Cmd {
 	}, last, int64(len(g.rows)), b.cursor)
 	cs, gen, ref, layout := t.cs, b.gen, b.ref, b.layout
 	m.spawn(func() {
-		rows := 0
+		rows, cut := 0, false
 		cursor := ""
+		budget := engine.NewBudget(browsePage, engine.BrowseBytes)
 		err := cs.conn.Browse(ctx, ref, layout, q, func(f tile.Frame) error {
 			if f.Batch != nil {
-				m.send(rowsMsg{g: g, gen: gen, rows: copyRows(f.Batch, len(layout.Fields))})
-				rows += f.Batch.Rows
+				keep := *f.Batch
+				// A cursor-paged page cannot end early: its cursor comes only with Done.
+				if layout.Paging != tile.PagingCursor {
+					keep, cut = budget.Take(0, f.Batch)
+				}
+				m.send(rowsMsg{g: g, gen: gen, rows: copyRows(&keep, len(layout.Fields))})
+				rows += keep.Rows
+				if cut {
+					return engine.ErrStop
+				}
 			}
 			if f.Done != nil {
 				cursor = f.Done.Cursor
 			}
 			return nil
 		})
-		m.send(pageDoneMsg{g: g, t: t, gen: gen, rows: rows, cursor: cursor, err: err})
+		more := cut || engine.MorePages(layout, rows, browsePage, cursor)
+		m.send(pageDoneMsg{g: g, t: t, gen: gen, more: more, cursor: cursor, err: err})
 	})
 	return tick()
 }
@@ -505,8 +538,8 @@ func (m *Model) onPageDone(msg pageDoneMsg) tea.Cmd {
 		return nil
 	}
 	g.browse.cursor = msg.cursor
-	g.browse.exhausted = !engine.MorePages(g.browse.layout, msg.rows, browsePage, msg.cursor)
-	if len(g.rows) >= maxGridRows {
+	g.browse.exhausted = !msg.more
+	if msg.more && (len(g.rows) >= engine.ResultRows || g.bytes >= engine.ResultBytes || m.held() >= engine.HeldBytes) {
 		g.browse.exhausted = true
 		g.truncated = true
 		g.note = fmt.Sprintf("Stopped at %d rows to protect memory. Filter to see the rest.", len(g.rows))
@@ -520,7 +553,8 @@ func (m *Model) reload(t *tab, g *grid) tea.Cmd {
 	g.browse.gen++
 	g.browse.exhausted = false
 	g.browse.cursor = ""
-	g.rows = nil
+	g.rows, g.bytes = nil, 0
+	g.truncated, g.note = false, layoutNote(g.browse.layout)
 	g.pending = map[[2]int]tile.Value{}
 	g.top = 0
 	g.row = 0

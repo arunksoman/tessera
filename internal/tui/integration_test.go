@@ -17,37 +17,45 @@ import (
 	"github.com/arunksoman/tessera/tile"
 )
 
-var servers = []struct {
+type server struct {
 	name, tile, port, tlsKey, tlsMode, schema, sleep string
-}{
+}
+
+var servers = []server{
 	{"postgres", "postgres", "55418", "sslmode", "disable", "public", "SELECT pg_sleep(30)"},
 	{"mysql", "mysql", "53384", "tlsmode", "DISABLED", "tessera_test", "SELECT SLEEP(30)"},
 	{"mariadb", "mysql", "53114", "tlsmode", "DISABLED", "tessera_test", "SELECT SLEEP(30)"},
+}
+
+// openServer saves a profile named dev for one server.
+func openServer(t *testing.T, s server) (*engine.Engine, *store.Store) {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := secrets.OpenVault(dir, make([]byte, secrets.KeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := store.Profile{Name: "dev", Tile: s.tile, Values: map[string]string{
+		"host": "127.0.0.1", "port": s.port, "user": "tessera", "database": "tessera_test", s.tlsKey: s.tlsMode,
+	}}
+	if err := st.SaveProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Set(engine.SecretName("dev", "password"), []byte("tessera_dev")); err != nil {
+		t.Fatal(err)
+	}
+	return engine.New(st, vault, "tester", postgres.Tile{}, mysql.Tile{}), st
 }
 
 // each runs a flow on every server, with a real engine and a real Bubble Tea program.
 func each(t *testing.T, f func(t *testing.T, a *app, schema, sleep string, sql func(string) error)) {
 	for _, s := range servers {
 		t.Run(s.name, func(t *testing.T) {
-			dir := t.TempDir()
-			st, err := store.Open(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			vault, err := secrets.OpenVault(dir, make([]byte, secrets.KeySize))
-			if err != nil {
-				t.Fatal(err)
-			}
-			p := store.Profile{Name: "dev", Tile: s.tile, Values: map[string]string{
-				"host": "127.0.0.1", "port": s.port, "user": "tessera", "database": "tessera_test", s.tlsKey: s.tlsMode,
-			}}
-			if err := st.SaveProfile(p); err != nil {
-				t.Fatal(err)
-			}
-			if err := vault.Set(engine.SecretName("dev", "password"), []byte("tessera_dev")); err != nil {
-				t.Fatal(err)
-			}
-			e := engine.New(st, vault, "tester", postgres.Tile{}, mysql.Tile{})
+			e, st := openServer(t, s)
 			// A second connection stands in for another user of the database.
 			other, err := e.Open(context.Background(), "dev")
 			if err != nil {

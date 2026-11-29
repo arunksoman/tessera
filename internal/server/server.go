@@ -115,7 +115,7 @@ func New(cfg Config) (*Server, error) {
 		s.api = newAPI(cfg.Engine)
 		s.api.allowFiles = s.loopback
 	}
-	s.maxRows = defaultMaxRows
+	s.maxRows = engine.ResultRows
 	s.scriptHashes = inlineScriptHashes(cfg.Assets)
 	s.styleHashes = styleAttrHashes(cfg.Assets)
 	s.token = randomString()

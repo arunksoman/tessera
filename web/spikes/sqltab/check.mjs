@@ -1,6 +1,6 @@
 // Drives the SQL tab end to end in real browsers against the compose databases and SQLite: the shortcut
-// list, format, run current statement, result export, and manual commit with commit and
-// rollback. Fails on any broken step or page error.
+// list, format, run current statement, result export, the row cap, and manual commit with commit
+// and rollback. Fails on any broken step or page error.
 //
 // Usage, from the repository root after `make` and `docker compose up -d --wait`:
 //   PLAYWRIGHT_DIR=<dir with playwright installed> node web/spikes/sqltab/check.mjs [./tess]
@@ -21,12 +21,14 @@ const server = (port, tls) => ['--host', '127.0.0.1', '--port', port, '--user', 
 
 // txDDL says whether DDL stays inside a transaction; MySQL and MariaDB commit it at once. big is
 // an integer past JavaScript's safe range that the database keeps exactly.
+const recursive = (from) => `WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM g WHERE n < ${from}) `;
 const databases = {
-  pg: { tile: 'postgres', args: server('55418', 'disable'), txDDL: true },
-  mysql: { tile: 'mysql', args: server('53384', 'DISABLED'), txDDL: false },
-  mariadb: { tile: 'mysql', args: server('53114', 'DISABLED'), txDDL: false },
+  pg: { tile: 'postgres', args: server('55418', 'disable'), txDDL: true, returning: true, many: 'SELECT n FROM generate_series(1, 60000) g(n)' },
+  mysql: { tile: 'mysql', args: server('53384', 'DISABLED'), txDDL: false,
+    many: `${recursive(300)}SELECT a.n FROM g a, (SELECT n FROM g WHERE n <= 200) b` },
+  mariadb: { tile: 'mysql', args: server('53114', 'DISABLED'), txDDL: false, returning: true, many: 'SELECT seq AS n FROM seq_1_to_60000' },
   sqlite: { tile: 'sqlite', args: ['--set', `path=${path.join(dir, 'sqltab.db')}`, '--set', 'create=true'], txDDL: true,
-    big: '9223372036854775807' }
+    big: '9223372036854775807', returning: true, many: `${recursive(60000)}SELECT n FROM g` }
 };
 const env = { ...process.env, TESSERA_CONFIG_DIR: dir, TESSERA_PASSPHRASE: 'sqltab-check-only' };
 const dbs = (process.env.DBS ?? Object.keys(databases).join(',')).split(',');
@@ -124,6 +126,36 @@ async function check(page, name, db, step) {
     const csv1 = await download('CSV', page.locator('.rtab').first(), 'right');
     if (csv1 !== 'a\r\nfirst\r\n') throw new Error(`tab menu took the wrong result: ${JSON.stringify(csv1)}`);
     if ((await page.locator('.rtab.on').innerText()).trim() !== '2. 1 rows') throw new Error('right-click switched tabs');
+  });
+  await step('row cap', async () => {
+    await run(`SELECT n FROM (${db.many}) x`);
+    const note = page.locator('.results .note');
+    if (!/Stopped at 50,000 rows/.test(await note.innerText())) throw new Error(`note: ${await note.innerText()}`);
+    const csv = await download('All rows as CSV');
+    const lines = csv.trim().split(/\r?\n/).length;
+    if (lines !== 60001) throw new Error(`full export has ${lines} lines`);
+    const shown = await download(/^CSV/);
+    if (shown.trim().split(/\r?\n/).length !== 50001) throw new Error('plain export changed');
+  });
+  await step('row cap keeps a write', async () => {
+    if (!db.returning) return;
+    await run(`INSERT INTO sqltab_probe ${db.many} RETURNING n`);
+    const note = await page.locator('.results .note').innerText();
+    if (!/ran to its end/.test(note)) throw new Error(`note: ${note}`);
+    await run('SELECT count(*) AS c FROM sqltab_probe');
+    if (!/60000/.test(await results())) throw new Error(`the cap undid the write: ${await results()}`);
+    await run('DELETE FROM sqltab_probe WHERE n > 0');
+  });
+  await step('row cap keeps a transaction', async () => {
+    await page.getByRole('radio', { name: 'Manual commit' }).click();
+    await run('INSERT INTO sqltab_probe VALUES (1)');
+    await run(`SELECT n FROM (${db.many}) x`);
+    if (!/ran to its end/.test(await page.locator('.results .note').innerText())) throw new Error('not finished');
+    await page.getByRole('button', { name: 'Commit' }).click();
+    await txOpen.waitFor({ state: 'detached' });
+    await page.getByRole('radio', { name: 'Auto commit' }).click();
+    if ((await probe()) !== '17') throw new Error('the transaction was lost');
+    await run('DELETE FROM sqltab_probe WHERE n > 0');
   });
   await step('manual commit: rollback', async () => {
     await page.getByRole('radio', { name: 'Manual commit' }).click();

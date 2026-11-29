@@ -1,8 +1,10 @@
 <script lang="ts">
-	import { api, ApiError, type Cell, type ExecEvent, type Field, type Prompt } from '#lib/api.ts';
+	import { api, ApiError, type Cell, type ExecEvent, type ExportFormat, type Field, type Prompt } from '#lib/api.ts';
+	import { cost, hold, room } from '#lib/memory.ts';
 	import type { MenuItem } from '#lib/menu.ts';
 	import { beginStatement, resultCSV, resultJSON, resultJSONL } from '#lib/results.ts';
 	import { app, type Tab } from '#lib/state.svelte.ts';
+	import { onDestroy } from 'svelte';
 	import Confirm from './Confirm.svelte';
 	import ContextMenu from './ContextMenu.svelte';
 	import Icon from './Icon.svelte';
@@ -18,6 +20,7 @@
 		affected: number | null;
 		tag: string;
 		truncated: boolean;
+		finishing: boolean;
 		error: string;
 		done: boolean;
 	};
@@ -35,6 +38,13 @@
 	let exportMenu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
 	// Statements the server numbers before the user's own, such as the BEGIN of manual commit.
 	let shift = 0;
+	// The script the results came from, as it was sent.
+	let sent = '';
+	let held = 0;
+	onDestroy(() => {
+		controller?.abort();
+		hold(tab.id, 0);
+	});
 
 	const profile = $derived(app.profile(tab.profile));
 	const dialect = $derived(profile?.tile ?? 'postgres');
@@ -47,7 +57,7 @@
 	function result(stmt: number): Result {
 		const i = results.findIndex((x) => x.stmt === stmt);
 		if (i >= 0) return results[i];
-		results.push({ stmt, fields: null, version: 0, affected: null, tag: '', truncated: false, error: '', done: false });
+		results.push({ stmt, fields: null, version: 0, affected: null, tag: '', truncated: false, finishing: false, error: '', done: false });
 		return results[results.length - 1];
 	}
 
@@ -72,6 +82,8 @@
 				const r = result(e.stmt);
 				const rows = rowStore.get(e.stmt)!;
 				for (const row of e.rows) rows.push(row);
+				held += cost(e.rows);
+				hold(tab.id, held);
 				r.version++;
 				break;
 			}
@@ -84,6 +96,7 @@
 			}
 			case 'truncated':
 				result(e.stmt).truncated = true;
+				result(e.stmt).finishing = !!e.finishing;
 				break;
 			case 'error': {
 				const r = result(e.stmt);
@@ -102,17 +115,19 @@
 		if (running || !text.trim()) return;
 		// In manual commit, open a transaction first. Same line, so error line numbers still match.
 		shift = tab.manual && !inTx ? 1 : 0;
-		const sent = shift ? `${beginStatement(dialect)}; ${text}` : text;
+		sent = shift ? `${beginStatement(dialect)}; ${text}` : text;
 		running = true;
 		error = '';
 		results = [];
 		rowStore.clear();
+		held = 0;
+		hold(tab.id, 0);
 		shown = 0;
 		const started = performance.now();
 		const tick = setInterval(() => (elapsed = performance.now() - started), 100);
 		controller = new AbortController();
 		try {
-			await api.exec(tab.profile, tab.id, sent, confirm, onEvent, controller.signal);
+			await api.exec(tab.profile, tab.id, sent, confirm, room(tab.id), onEvent, controller.signal);
 		} catch (e) {
 			if (e instanceof ApiError && e.code === 'confirm' && e.prompts.length) {
 				prompts = { text, list: e.prompts };
@@ -143,6 +158,7 @@
 				tab.id,
 				stmt,
 				[],
+				room(tab.id),
 				(e) => {
 					if (e.t === 'end') inTx = !!e.inTx;
 					if (e.t === 'error') {
@@ -161,16 +177,31 @@
 		}
 	}
 
-	function download(r: Result, ext: string, type: string, body: string) {
-		const name = `${tab.title}-${results.indexOf(r) + 1}`.replace(/[^\w.-]+/g, '_');
-		const url = URL.createObjectURL(new Blob([body], { type }));
+	const fileName = (r: Result) => `${tab.title}-${results.indexOf(r) + 1}`.replace(/[^\w.-]+/g, '_');
+
+	function save(url: string, name: string) {
 		const a = document.createElement('a');
 		a.href = url;
-		a.download = `${name}.${ext}`;
+		a.download = name;
 		document.body.append(a);
 		a.click();
 		a.remove();
+	}
+
+	function download(r: Result, ext: string, type: string, body: string) {
+		const url = URL.createObjectURL(new Blob([body], { type }));
+		save(url, `${fileName(r)}.${ext}`);
 		setTimeout(() => URL.revokeObjectURL(url), 1000);
+	}
+
+	/** Runs a truncated result's statement again and streams every row to a file. */
+	async function downloadAll(r: Result, format: ExportFormat) {
+		try {
+			save(await api.statementExportURL(tab.profile, sent, r.stmt + shift, format, `${fileName(r)}-full`), '');
+			app.notify('Running the query again: your browser saves the file as it streams.');
+		} catch (e) {
+			app.notify((e as Error).message, 'error');
+		}
 	}
 
 	/** Opens the export menu for one result, under its button or at the pointer. */
@@ -178,6 +209,12 @@
 		if (!r?.fields || running) return;
 		e.preventDefault();
 		const f = r.fields;
+		const all = (label: string, format: ExportFormat): MenuItem => ({
+			label: `All rows as ${label}`,
+			icon: 'download',
+			hint: 'runs the query again',
+			action: () => downloadAll(r, format)
+		});
 		const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
 		// A context-menu key press has no pointer position, so it opens under the tab.
 		const atPointer = e.type === 'contextmenu' && (e.clientX || e.clientY);
@@ -187,7 +224,8 @@
 			items: [
 				{ label: 'CSV', icon: 'download', hint: 'formulas neutralized', action: () => download(r, 'csv', 'text/csv', resultCSV(f, rowsOf(r), true)) },
 				{ label: 'JSON', icon: 'download', action: () => download(r, 'json', 'application/json', resultJSON(f, rowsOf(r))) },
-				{ label: 'JSON Lines', icon: 'download', action: () => download(r, 'jsonl', 'application/x-ndjson', resultJSONL(f, rowsOf(r))) }
+				{ label: 'JSON Lines', icon: 'download', action: () => download(r, 'jsonl', 'application/x-ndjson', resultJSONL(f, rowsOf(r))) },
+				...(r.truncated ? ['separator' as const, all('CSV', 'csv'), all('JSON', 'json'), all('JSON Lines', 'jsonl')] : [])
 			]
 		};
 	}
@@ -330,8 +368,17 @@
 				{/if}
 				{#if current.fields}
 					{#if current.truncated}
-						<div class="note">
-							Stopped at {rowsOf(current).length.toLocaleString()} rows and cancelled the query. Use <code>tess query</code> to export everything.
+						<div class="note" role="status">
+							{#if !current.finishing}
+								Stopped at {rowsOf(current).length.toLocaleString()} rows to protect memory, and cancelled the query. Use Export or
+								<code>tess query</code> to get every row.
+							{:else if running && !current.done}
+								Showing the first {rowsOf(current).length.toLocaleString()} rows. The statement is still running so its work is kept. Cancel stops it
+								on the server and may undo it.
+							{:else}
+								Showing the first {rowsOf(current).length.toLocaleString()} rows.
+								{current.done ? 'The statement ran to its end.' : 'The statement did not finish.'}
+							{/if}
 						</div>
 					{/if}
 					<div class="grid-wrap">

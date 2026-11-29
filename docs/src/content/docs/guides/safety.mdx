@@ -68,6 +68,13 @@ Edits in the grid and changes in the table designer never run directly. They bec
 
 `Esc` in the TUI and web app, and `Ctrl+C` or `--timeout` in the CLI, stop the statement **on the server**, not only in tess. PostgreSQL gets a cancel request; MySQL and MariaDB get `KILL QUERY` on a second connection, because dropping the client's socket alone leaves the statement running.
 
+A full result grid is not a cancel. When a result passes the [display limit](/guides/web/#sql-tabs), tess stops a plain read on the server, but it never stops a statement whose work could be lost:
+
+- A statement that changes data, such as `INSERT ... RETURNING`, runs to its end and its remaining rows are discarded.
+- Any statement inside an open transaction does the same, because a cancel would abort the transaction on PostgreSQL.
+
+`Esc` still stops either of them on the server at once, and so does closing the tab. A cancelled write may be undone, and on PostgreSQL a cancel aborts the open transaction.
+
 ## History and audit
 
 Every statement you run goes into the connection's history, redacted so that passwords in statements like `CREATE USER ... PASSWORD '...'` are removed first. Turn history off per connection with `--no-history`.

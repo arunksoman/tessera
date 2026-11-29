@@ -7,16 +7,12 @@ import (
 
 	"charm.land/lipgloss/v2"
 
+	"github.com/arunksoman/tessera/internal/engine"
 	"github.com/arunksoman/tessera/internal/ioformat"
 	"github.com/arunksoman/tessera/tile"
 )
 
 const (
-	// shortcut: rows are held in memory up to these caps, then the query is cancelled and the
-	// grid says it was truncated. Replace with the encrypted spool when it exists.
-	maxGridRows  = 50_000
-	maxGridBytes = 64 << 20
-
 	browsePage  = 500
 	loadMargin  = 50 // rows from the end at which the next page loads
 	maxColWidth = 40
@@ -30,6 +26,7 @@ type grid struct {
 	title     string
 	fields    []tile.Field
 	rows      [][]tile.Value
+	bytes     int // what rows count for against the caps
 	widths    []int
 	row, col  int
 	top, left int
@@ -102,6 +99,7 @@ func (g *grid) add(rows [][]tile.Value) {
 			}
 		}
 		g.rows = append(g.rows, r)
+		g.bytes += engine.Cost(r)
 	}
 }
 
