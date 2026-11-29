@@ -13,8 +13,7 @@ import { demo, runSQL, sqlTab, workspace } from './tess.mjs';
 const TARGET = 55;
 const FLOOR = Number(process.env.FPS_FLOOR ?? 0.9);
 
-// Times frames over a scroll pattern. Blank checks run outside the timed interval, so the
-// measurement does not cause the cost it reports.
+// Times whole frames over a scroll pattern. A blank check costs a little in 2 frames of 30.
 const SCROLL = async ({ pattern, frames }) => {
 	const v = document.querySelector('.grid');
 	const maxTop = v.scrollHeight - v.clientHeight;
@@ -34,6 +33,7 @@ const SCROLL = async ({ pattern, frames }) => {
 		const tick = () => {
 			const now = performance.now();
 			if (i > 0) times.push(now - last);
+			last = now;
 			// One empty frame can be a scroll event still on its way; two in a row are seen.
 			if (i % 30 === 15) wasBlank = blank();
 			if (i % 30 === 16 && wasBlank && blank()) blanks++;
@@ -41,7 +41,6 @@ const SCROLL = async ({ pattern, frames }) => {
 			if (pattern === 'wheel') v.scrollTop += 120;
 			if (pattern === 'drag') v.scrollTop = (i / frames) * maxTop;
 			if (pattern === 'jump') v.scrollTop = Math.random() * maxTop;
-			last = performance.now();
 			requestAnimationFrame(tick);
 		};
 		requestAnimationFrame(tick);

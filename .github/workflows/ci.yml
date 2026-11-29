@@ -107,19 +107,15 @@ jobs:
         working-directory: web/e2e
       - name: Accessibility, in both themes
         run: node web/e2e/axe.mjs
-      # Runners have no GPU, so this floor catches a collapse. The 55 FPS target needs real
-      # hardware; the job summary shows how far each browser got.
+      # Runners have no GPU, so 80% of the 55 FPS target is enforced, and the job summary shows
+      # how far each browser got.
       - name: Grid frame rate
         run: node web/e2e/fps.mjs
         env:
-          FPS_FLOOR: "0.25"
+          FPS_FLOOR: "0.8"
       - run: docker compose up -d --wait --build
       - name: CSP
-        run: |
-          export PLAYWRIGHT_DIR="$PWD/web/e2e"
-          BROWSERS=chromium,firefox node web/spikes/csp/check.mjs
-          # WebKit logs a message for a system theme change that no element causes; see spike-results.md.
-          BROWSERS=webkit SKIP="system theme change" node web/spikes/csp/check.mjs
+        run: PLAYWRIGHT_DIR="$PWD/web/e2e" node web/spikes/csp/check.mjs
       - name: SQL tab
         run: PLAYWRIGHT_DIR="$PWD/web/e2e" node web/spikes/sqltab/check.mjs
       - name: Grid prototype, 1M rows
