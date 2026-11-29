@@ -93,10 +93,11 @@
 			{:else if app.tabs.length === 0}
 				<StartPage {loaded} onnew={() => (form = {})} onedit={(p) => (form = { editing: p })} />
 			{:else}
-				<div class="tabs" role="tablist">
+				<!-- Not a tablist: each entry has a close button, which a tablist may not hold. -->
+				<div class="tabs" role="group" aria-label="Open tabs">
 					{#each app.tabs as t (t.id)}
 						<div class="tab conn-{colorOf(app.profile(t.profile)?.color)}" class:on={t.id === app.active}>
-							<button role="tab" aria-selected={t.id === app.active} class="tab-label" onclick={() => (app.active = t.id)} title={t.title}>
+							<button aria-current={t.id === app.active} class="tab-label" onclick={() => (app.active = t.id)} title={t.title}>
 								<TileMark tile={app.profile(t.profile)?.tile ?? ''} size={14} />
 								<span class="kind"><Icon name={{ sql: 'query', browse: 'table', structure: 'wrench' }[t.kind] as 'query'} size={13} /></span>
 								<span class="text">{t.kind === 'sql' ? t.title : `${t.profile} · ${t.title}`}</span>
@@ -108,7 +109,7 @@
 				<div class="panes">
 					{#each app.tabs as t (t.id)}
 						<!-- Tabs stay mounted, so editors and results survive switching. -->
-						<div class="pane" class:on={t.id === app.active} role="tabpanel">
+						<div class="pane" class:on={t.id === app.active}>
 							{#if t.kind === 'sql'}<SqlTab tab={t} />{:else if t.kind === 'structure'}<StructureTab tab={t} />{:else}<BrowseTab
 									tab={t}
 								/>{/if}

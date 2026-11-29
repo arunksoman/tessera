@@ -372,6 +372,7 @@
 								<textarea
 									class="mono"
 									rows="1"
+									aria-label="Edit {f.name}"
 									bind:value={editing.text}
 									placeholder={editing.isNull ? 'NULL' : ''}
 									oninput={() => editing && (editing.isNull = false)}

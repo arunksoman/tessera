@@ -42,6 +42,7 @@ go test ./internal/tiles/sqlite/
 docker compose --profile matrix up -d --wait --build     # adds the oldest supported versions
 TESSERA_TEST_MATRIX=1 go test -tags integration ./internal/tiles/...
 
+scripts/bench-compare.sh [BASE]                   # benchmarks against origin/main, as CI runs them; about 5 minutes
 scripts/test-modes.sh                             # sockets, TLS modes, client certificates, auth plugins; needs Docker
 
 # One test or conformance case
@@ -56,6 +57,8 @@ scripts/check-deps.sh                             # direct dependencies against 
 `internal/spike` holds Phase 0 measurements behind the `integration` tag and takes about a minute. To run the grid measurement, install Playwright outside the repo and run `PLAYWRIGHT_DIR=<dir> node web/spikes/grid/measure.mjs`. Add `HEADED=1` for visible windows, which must stay in the foreground, because a window behind others gets no animation frames.
 
 The docs build with `cd docs && npm ci --ignore-scripts && npm run build`. The docs workflow publishes them on each `v*` tag and on demand (`gh workflow run docs.yml`). Keep them in step with features: a user-visible change updates its page. Screenshots come in light and dark pairs from `docs/scripts/screenshots.mjs` (web, needs `make` and the compose databases) and `docs/scripts/tui-screenshots.sh` (TUI, VHS in Docker). The tutorial plugin in `docs/examples/tess-kv` is its own module and is tested in the docs workflow.
+
+Check accessibility in both themes with `node web/e2e/axe.mjs`, and the app's grid frame rate with `node web/e2e/fps.mjs` (`HEADED=1` on real hardware). Both need `make` and `npm ci --ignore-scripts` in `web/e2e`. `cd web && npm run budget` checks the bundle size. CI runs these and the checks below.
 
 Check grid themes with `PLAYWRIGHT_DIR=<dir> node web/spikes/grid/theme.mjs`.
 

@@ -27,7 +27,8 @@ Implementation checklist for [design.md](design.md). Section numbers below refer
 Each result can change the design. Results are in [spike-results.md](spike-results.md).
 
 - [x] Build a virtual grid prototype with 1M rows and scaled scrolling
-- [ ] Measure grid frame rate in Chromium, Firefox, and WebKit against the 55 FPS target
+- [x] Measure grid frame rate in Chromium, Firefox, and WebKit in CI, without a GPU (`web/e2e/fps.mjs`)
+- [ ] Measure grid frame rate against the 55 FPS target on real hardware, with visible windows
 - [ ] Test the grid with a screen reader and decide DOM versus canvas fallback
 - [ ] Stream PostgreSQL rows through `pgconn` to a spool to the browser, and measure throughput and memory
 - [ ] Stream MySQL rows the same way, including a slow reader against `net_write_timeout`
@@ -54,7 +55,8 @@ Each result can change the design. Results are in [spike-results.md](spike-resul
 - [x] Add `osv-scanner` once npm dependencies exist
 - [x] Add the dependency allowlist check
 - [x] Add the `docker compose` database matrix behind `//go:build integration`
-- [ ] Add benchmarks with `benchstat`, and fail CI on a regression over 10%
+- [x] Add benchmarks with `benchstat`, and fail CI on a regression over 10% (`scripts/bench-compare.sh`; a regression must be measured twice)
+- [x] Memory test while streaming, in the conformance suite, so every tile runs it
 
 ### Tile contract
 
@@ -217,7 +219,8 @@ The grid prototype already follows light and dark themes, tested by `web/spikes/
 - [x] Design tokens as CSS variables in light and dark themes
 - [ ] Self-hosted Inter and JetBrains Mono fonts
 - [x] Theme follows the system by default, with a manual light, dark, or system choice that persists and does not flash on load
-- [ ] Every screen and component is tested in both themes, including the AA contrast check
+- [x] The main screens are tested in both themes with axe, including the AA contrast check (`web/e2e/axe.mjs`)
+- [ ] Every remaining screen and component in both themes: import, export, rename, and designer dialogs
 - [x] App shell: tree, tabs, resizable panes, status bar, environment banner
 - [x] Connection tiles with color, glyph, and label
 - [x] Start page with saved and recent connections
@@ -242,7 +245,7 @@ The grid prototype already follows light and dark themes, tested by `web/spikes/
 - [x] Empty, error, and loading states, with row progress and a cancel button
 - [x] Render all database values as text only
 - [x] Lint rule banning `{@html}` and DOM HTML sinks, in `npm run lint`
-- [ ] Add axe and Playwright tests, and bundle size budget in CI
+- [x] Add axe and Playwright tests, and bundle size budget in CI (`web/e2e`, `npm run budget`)
 
 ### Export
 

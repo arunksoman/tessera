@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	sqldriver "database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
@@ -168,12 +169,26 @@ func (Tile) Open(ctx context.Context, cfg tile.ConnConfig, env tile.Env) (tile.C
 	if err != nil {
 		return nil, err
 	}
-	c := &conn{db: sql.OpenDB(connector), schema: cfg.Values["database"]}
+	c := &conn{db: sql.OpenDB(retryLogin{connector}), schema: cfg.Values["database"]}
 	if err := c.Ping(ctx); err != nil {
 		c.db.Close()
 		return nil, err
 	}
 	return c, nil
+}
+
+// retryLogin tries a login again after a malformed packet. MariaDB's ed25519 challenge is 32
+// random bytes, and the driver drops a last byte of zero as if it were a terminator, so 1 login in
+// 256 would fail. Each login gets a new challenge. Nothing has run on the connection by then.
+type retryLogin struct{ sqldriver.Connector }
+
+func (r retryLogin) Connect(ctx context.Context) (c sqldriver.Conn, err error) {
+	for range 4 {
+		if c, err = r.Connector.Connect(ctx); !errors.Is(err, driver.ErrMalformPkt) {
+			break
+		}
+	}
+	return c, err
 }
 
 type conn struct {

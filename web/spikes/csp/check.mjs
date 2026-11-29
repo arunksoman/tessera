@@ -47,6 +47,7 @@ for (const name of (process.env.BROWSERS ?? 'chromium,firefox,webkit').split(','
   }
   const page = await browser.newPage();
   const problems = [];
+  let noted = false;
   await page.addInitScript(() => {
     window.__csp = [];
     document.addEventListener('securitypolicyviolation', (e) =>
@@ -54,6 +55,12 @@ for (const name of (process.env.BROWSERS ?? 'chromium,firefox,webkit').split(','
   });
   page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
   page.on('console', (m) => {
+    // Known: WebKit logs this on a theme change, with no source line and no violation event, and
+    // nothing loses its style (spike-results.md). Real violations still fail through the events.
+    if (name === 'webkit' && /theme/.test(current) && m.location().lineNumber === 0 && m.text().startsWith('Refused to apply a stylesheet')) {
+      noted = true;
+      return;
+    }
     if (/content.security.policy|refused to/i.test(m.text())) problems.push(`console during ${current}: ${m.text()} (${JSON.stringify(m.location())})`);
   });
   const steps = [];
@@ -118,7 +125,7 @@ for (const name of (process.env.BROWSERS ?? 'chromium,firefox,webkit').split(','
   await page.screenshot({ path: path.join(dir, `${name}.png`) });
   await browser.close();
   srv.kill();
-  results.push({ name, steps, problems });
+  results.push({ name, steps, problems, noted });
 }
 
 let failed = false;
@@ -128,6 +135,7 @@ for (const r of results) {
     continue;
   }
   console.log(`${r.name}: ${r.problems.length ? 'FAIL' : 'ok'} (${r.steps.join(', ')})`);
+  if (r.noted) console.log('  ignored WebKit\'s message on a theme change, which no violation event backs');
   for (const p of r.problems) console.log(`  ${p}`);
   failed ||= r.problems.length > 0;
 }
