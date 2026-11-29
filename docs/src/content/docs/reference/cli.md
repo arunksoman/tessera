@@ -90,7 +90,7 @@ tess serve [--addr HOST:PORT] [--tls-cert FILE --tls-key FILE] [--behind-proxy] 
 
 | Flag | Meaning |
 |---|---|
-| `--addr HOST:PORT` | Listen address. Default `127.0.0.1:0`, a free port on loopback. |
+| `--addr HOST:PORT` | Listen address. Default `127.0.0.1:0`, a free port on loopback that is not blocked by browsers. |
 | `--tls-cert FILE`, `--tls-key FILE` | Serve HTTPS with this PEM certificate and key |
 | `--behind-proxy` | A TLS-terminating proxy sits in front, so plain HTTP on a non-loopback address is allowed |
 | `--allow-host NAME` | Also accept `NAME` in the `Host` header. Repeatable. |

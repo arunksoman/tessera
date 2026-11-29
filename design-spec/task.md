@@ -197,6 +197,7 @@ Design section 3. Built before the contract is frozen, so plugins built now may 
 ### Web server
 
 - [x] Bind to `127.0.0.1`, with a per-launch token and one-time URL
+- [x] Skip browser-blocked ports when the OS selects the listener port
 - [x] `Host` allowlist, `CrossOriginProtection`, CSP and security headers
 - [x] Refuse non-local binding without TLS or an explicit proxy flag
 - [ ] Single admin account with Argon2id and secure cookies
