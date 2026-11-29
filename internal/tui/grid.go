@@ -19,6 +19,8 @@ const (
 	minColWidth = 4
 	widthSample = 200
 	maxCellScan = 1024 // bytes of a cell inspected to draw it
+	// maxEdit is the largest value edited here: the text box slows down past it.
+	maxEdit = 256 << 10
 )
 
 // grid is one result: rows, a cursor, and any pending edits.
@@ -71,7 +73,8 @@ func copyRows(b *tile.Batch, cols int) [][]tile.Value {
 	arena := make([]byte, 0, size)
 	cells := make([]tile.Value, len(b.Cells))
 	for i, c := range b.Cells {
-		cells[i].Kind = c.Kind
+		cells[i] = c
+		cells[i].Raw = nil
 		if c.Kind != tile.KindNull {
 			from := len(arena)
 			arena = append(arena, c.Raw...)
@@ -108,7 +111,15 @@ func cellPreview(v tile.Value) string {
 	if v.Kind != tile.KindBytes && len(v.Raw) > maxCellScan {
 		v.Raw = v.Raw[:maxCellScan]
 	}
-	return ioformat.CellText(v)
+	return ioformat.CellText(v) + cutMark(v)
+}
+
+// cutMark follows a preview, so it is never mistaken for the whole value.
+func cutMark(v tile.Value) string {
+	if v.Truncated {
+		return "…"
+	}
+	return ""
 }
 
 // fit truncates s to width display columns.
@@ -313,6 +324,9 @@ func (g *grid) changes() tile.ChangeSet {
 
 // canEditText reports whether a single-line or multi-line text box would keep the value exact.
 func canEditText(v tile.Value) error {
+	if v.Truncated || len(v.Raw) > maxEdit {
+		return fmt.Errorf("this value is %d bytes, too large to edit here; use an UPDATE in the editor", max(v.FullSize, int64(len(v.Raw))))
+	}
 	if v.Kind == tile.KindBytes {
 		return fmt.Errorf("binary values cannot be edited here; use an UPDATE in the editor")
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -142,6 +143,82 @@ func (c *Conn) Browse(ctx context.Context, ref tile.ObjectRef, l tile.Layout, q 
 	return c.readOnly(ctx, req, sink)
 }
 
+// BrowsePage is Browse for showing: large values come as previews, with a handle for Fetch where
+// the tile can give one. The fields that order the records stay whole, since the next page starts
+// from them.
+func (c *Conn) BrowsePage(ctx context.Context, ref tile.ObjectRef, l tile.Layout, q tile.BrowseQuery, sink func(tile.Frame) error) error {
+	b, ok := c.conn.(tile.Browser)
+	if !ok {
+		return ErrUnsupported
+	}
+	req, err := b.BrowseRequest(ref, l, q)
+	if err != nil {
+		return err
+	}
+	req.Preview = &tile.Preview{Bytes: PreviewBytes}
+	for i, f := range l.Fields {
+		sorted := slices.ContainsFunc(q.Sort, func(s tile.SortKey) bool { return s.Field == f.Name })
+		if sorted || slices.Contains(l.Key, f.Name) {
+			req.Preview.Whole = append(req.Preview.Whole, i)
+		}
+	}
+	fetcher, _ := c.conn.(tile.Fetcher)
+	return c.readOnly(ctx, req, func(f tile.Frame) error {
+		if f.Batch != nil && f.Batch.Rows > 0 && fetcher != nil {
+			width := len(f.Batch.Cells) / f.Batch.Rows
+			for i, v := range f.Batch.Cells {
+				if v.Truncated && v.Handle == "" { // Cut made its own copy of these cells
+					r := i / width * width
+					f.Batch.Cells[i].Handle = fetcher.Handle(ref, l, f.Batch.Cells[r:r+width], i-r)
+				}
+			}
+		}
+		return sink(f)
+	})
+}
+
+// ErrGone means the record a value handle named is not there any more.
+var ErrGone = errors.New("this record is not there any more; reload to see what is")
+
+// ErrBadHandle means a value handle did not come from this kind of connection.
+var ErrBadHandle = errors.New("cannot read this value")
+
+// Fetch reads the value a handle names, or its first max bytes if max is positive. Like Browse,
+// it is engine-generated reading on a read-only session.
+func (c *Conn) Fetch(ctx context.Context, handle string, max int) (tile.Value, error) {
+	f, ok := c.conn.(tile.Fetcher)
+	if !ok || handle == "" {
+		return tile.Value{}, ErrUnsupported
+	}
+	req, err := f.FetchRequest(handle)
+	if err != nil {
+		return tile.Value{}, fmt.Errorf("%w: %w", ErrBadHandle, err)
+	}
+	if max > 0 {
+		req.Preview = &tile.Preview{Bytes: max}
+	}
+	var out tile.Value
+	found := false
+	err = c.readOnly(ctx, req, func(f tile.Frame) error {
+		if f.Batch == nil || f.Batch.Rows == 0 {
+			return nil
+		}
+		if found || f.Batch.Rows != 1 || len(f.Batch.Cells) != 1 {
+			return errors.New("the handle names more than one value")
+		}
+		found, out = true, f.Batch.Cells[0]
+		out.Raw = slices.Clone(out.Raw)
+		return nil
+	})
+	if err == nil && !found {
+		err = ErrGone
+	}
+	if out.Truncated {
+		out.Handle = handle
+	}
+	return out, err
+}
+
 // PageQuery fills in where the next browse page starts, from the rows already read: the last
 // row or a count under keyset paging, or the previous page's cursor under cursor paging.
 func PageQuery(l tile.Layout, q tile.BrowseQuery, last []tile.Value, read int64, cursor string) tile.BrowseQuery {
@@ -207,6 +284,19 @@ func (c *Conn) PlanChanges(ref tile.ObjectRef, l tile.Layout, cs tile.ChangeSet)
 	e, ok := c.conn.(tile.Editor)
 	if !ok {
 		return nil, ErrUnsupported
+	}
+	// A preview is not the value: as a key or a guard it matches nothing, and as a new value it
+	// would cut the stored one short.
+	for _, ch := range cs.Changes {
+		cut := slices.ContainsFunc(ch.Key, func(v tile.Value) bool { return v.Truncated })
+		for _, m := range []map[string]tile.Value{ch.Old, ch.Set} {
+			for _, v := range m {
+				cut = cut || v.Truncated
+			}
+		}
+		if cut {
+			return nil, errors.New("only a preview of this value is loaded; fetch all of it before editing")
+		}
 	}
 	p, err := e.Plan(ref, l, cs)
 	if err != nil {

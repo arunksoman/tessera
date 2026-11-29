@@ -233,6 +233,9 @@ func (m *Model) openHelp() tea.Cmd {
 type textView struct {
 	title, text string
 	top         int
+	// Wrapping a large value on every frame would stall the screen.
+	lines []string
+	width int
 }
 
 func newTextView(title, text string) *textView { return &textView{title: title, text: text} }
@@ -258,7 +261,10 @@ func (v *textView) update(m *Model, msg tea.Msg) tea.Cmd {
 }
 
 func (v *textView) view(m *Model, width, height int) string {
-	lines := wrapText(v.text, width-4)
+	if v.lines == nil || v.width != width {
+		v.lines, v.width = wrapText(v.text, width-4), width
+	}
+	lines := v.lines
 	rows := max(1, height-6)
 	v.top = max(0, min(v.top, len(lines)-rows))
 	end := min(len(lines), v.top+rows)

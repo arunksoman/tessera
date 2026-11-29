@@ -113,7 +113,7 @@ func (c *Client) Open(ctx context.Context, cfg tile.ConnConfig, env tile.Env) (t
 		return nil, err
 	}
 	rc := &remoteConn{c: c, id: reply.Conn, env: envID, lang: reply.Language, tree: reply.Facets.Tree, keys: reply.Facets.TreeKeys,
-		design: reply.Facets.TreeDesign}
+		design: reply.Facets.TreeDesign, fetcher: reply.Facets.Fetcher}
 	return wrapConn(rc, reply.Facets), nil
 }
 
@@ -133,7 +133,10 @@ type remoteConn struct {
 	tree   bool
 	keys   bool
 	design bool
-	once   sync.Once
+	// fetcher says the plugin has the facet. The methods below are always there, since an empty
+	// handle already means a value cannot be fetched.
+	fetcher bool
+	once    sync.Once
 }
 
 func (r *remoteConn) call(ctx context.Context, method string, params, out any) error {
@@ -307,6 +310,30 @@ func (b browserFacet) BrowseRequest(ref tile.ObjectRef, l tile.Layout, q tile.Br
 	defer cancel()
 	var req tile.Request
 	err := b.r.call(ctx, MBrowseRequest, BrowseRequest{Conn: b.r.id, Ref: ref, Layout: l, Query: q}, &req)
+	return req, err
+}
+
+func (r *remoteConn) Handle(ref tile.ObjectRef, l tile.Layout, record []tile.Value, field int) string {
+	if !r.fetcher {
+		return ""
+	}
+	ctx, cancel := short()
+	defer cancel()
+	var h string
+	if err := r.call(ctx, MFetchHandle, HandleRequest{Conn: r.id, Ref: ref, Layout: l, Record: record, Field: field}, &h); err != nil {
+		return ""
+	}
+	return h
+}
+
+func (r *remoteConn) FetchRequest(handle string) (tile.Request, error) {
+	if !r.fetcher {
+		return tile.Request{}, errors.New("this plugin cannot fetch values")
+	}
+	ctx, cancel := short()
+	defer cancel()
+	var req tile.Request
+	err := r.call(ctx, MFetchRequest, TextRequest{Conn: r.id, Text: handle}, &req)
 	return req, err
 }
 

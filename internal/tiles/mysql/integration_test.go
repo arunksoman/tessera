@@ -99,8 +99,9 @@ func harnessFor(tl tile.Tile, port string) tiletest.Harness {
 			t.Cleanup(func() { c.Close() })
 			return c
 		},
-		Schema:  tile.ObjectRef{}.Child("schema", "tessera_test"),
-		ArgMark: "?",
+		Schema:    tile.ObjectRef{}.Child("schema", "tessera_test"),
+		ArgMark:   "?",
+		LargeType: "longtext",
 		ManyRowsSQL: func(n int) string {
 			return fmt.Sprintf(`WITH RECURSIVE d(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM d WHERE n<9),
 				g AS (SELECT a.n + b.n*10 + c.n*100 + e.n*1000 + f.n*10000 + h.n*100000 AS n FROM d a, d b, d c, d e, d f, d h)

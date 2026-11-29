@@ -170,6 +170,8 @@ type Confirm func(Prompt) bool
 
 type RunOptions struct {
 	Confirm Confirm
+	// Preview shortens large values, for a result shown rather than written out.
+	Preview bool
 	// OnStop, if set, hears about a Sink's ErrStop. With finishing false the statement is
 	// cancelled. With finishing true it runs to its end while its rows are discarded, because
 	// cancelling it could undo a write or abort the open transaction; the sink still gets
@@ -221,6 +223,10 @@ func (c *Conn) prepare(text string, confirm Confirm) ([]string, []tile.Classific
 
 func (k *Console) runAll(ctx context.Context, stmts []string, classes []tile.Classification, opt RunOptions, sink Sink) error {
 	c, lang := k.c, k.c.conn.Language()
+	var preview *tile.Preview
+	if opt.Preview {
+		preview = &tile.Preview{Bytes: PreviewBytes}
+	}
 	for i, stmt := range stmts {
 		start := time.Now()
 		onStop := func() bool {
@@ -230,7 +236,7 @@ func (k *Console) runAll(ctx context.Context, stmts []string, classes []tile.Cla
 			}
 			return finish
 		}
-		rows, affected, err := execute(ctx, k.sess, tile.Request{Text: stmt}, sink, i, onStop)
+		rows, affected, err := execute(ctx, k.sess, tile.Request{Text: stmt, Preview: preview}, sink, i, onStop)
 		if errors.Is(err, ErrStop) {
 			err = nil
 		}
@@ -284,6 +290,11 @@ func execute(ctx context.Context, sess tile.Session, req tile.Request, sink Sink
 		}
 		if f.Batch != nil {
 			rows += int64(f.Batch.Rows)
+			if req.Preview != nil {
+				// The tile may have done this already, or not know how.
+				b := req.Preview.Cut(*f.Batch)
+				f.Batch = &b
+			}
 		}
 		if f.Done != nil && f.Done.HasAffected {
 			affected = f.Done.RowsAffected

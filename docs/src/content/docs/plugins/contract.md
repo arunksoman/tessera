@@ -47,6 +47,7 @@ classDiagram
     Conn --> ObjectTree
     Conn ..> Browser : facet
     Conn ..> Editor : facet
+    Conn ..> Fetcher : facet
     Conn ..> Loader : facet
     Conn ..> Explainer : facet
     ObjectTree ..> KeyDescriber : facet
@@ -121,6 +122,10 @@ type Session interface {
 A session is one physical connection holding transaction and session state. It runs one request at a time. When `SessionOptions.ReadOnly` is set, enforce read-only on the server if you can. **`Close` must reset state**, or discard the connection, so read-only mode and settings never leak into the next session from a pool.
 
 `Request` carries `Text`, opaque text in your language, and `Args`, values that are always bound and never spliced into the text.
+
+`Request.Preview`, when set, asks for values over `Preview.Bytes` to be shortened, except in the fields listed in `Preview.Whole`. You can ignore it: the plugin side of the protocol shortens values before they cross to tess. If your database can return only the start of a value, honour it and set `Truncated` and `FullSize` yourself. Without `Preview`, always return whole values, because exports and edits rely on them.
+
+`Fetcher` reads a whole value afterwards. `Handle` names one field of a browsed record, does no I/O, and returns `""` when the value cannot be read again. `FetchRequest` turns a handle back into a request for one record with one field. A handle can come back from a browser, so treat it as untrusted: quote names and bind values.
 
 ```go
 type ResultStream interface {
@@ -225,6 +230,7 @@ Implement a facet by adding its methods to the same type. Across the plugin boun
 | `Designer` | tree | `DescribeStructure`, `PlanStructure`, `CreateScript` | Read and change fields, indexes, relations, and triggers |
 | `Browser` | conn | `Layout(ctx, ref)`, `BrowseRequest(ref, layout, query)` | Page through one object's records with sort and filter |
 | `Editor` | conn | `Plan(ref, layout, changes) (Plan, error)` | Turn cell edits into exact, guarded statements |
+| `Fetcher` | conn | `Handle(ref, layout, record, field)`, `FetchRequest(handle)` | Read a whole value after a preview of it |
 | `Loader` | conn | `InsertPlan`, `InsertScript` | Import rows, and export them as statements |
 | `Explainer` | conn | `ExplainRequest(stmt, format) Request` | Build a request that plans a statement without running it |
 | `Pinger` | session | `Ping(ctx) error` | Check a long-lived session is still alive |

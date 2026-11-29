@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/arunksoman/tessera/internal/engine"
 	"github.com/arunksoman/tessera/internal/store"
@@ -25,6 +27,8 @@ const (
 	consoleIdle    = 30 * time.Minute
 	planTTL        = 30 * time.Minute
 	maxBody        = 4 << 20
+	// maxPlan holds the old and new text of an edited value at its largest, escaped as JSON.
+	maxPlan = 16 << 20
 )
 
 // api holds the state behind /api: shared connections, one console per editor tab, and
@@ -73,6 +77,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/conns/{name}/tree", s.tree)
 	mux.HandleFunc("POST /api/conns/{name}/keys", s.keys)
 	mux.HandleFunc("POST /api/conns/{name}/browse", s.browse)
+	mux.HandleFunc("POST /api/conns/{name}/value", s.value)
+	mux.HandleFunc("GET /api/conns/{name}/value", s.valueDownload)
 	mux.HandleFunc("POST /api/conns/{name}/exec", s.exec)
 	mux.HandleFunc("DELETE /api/conns/{name}/tabs/{tab}", s.closeTab)
 	mux.HandleFunc("POST /api/conns/{name}/plan", s.plan)
@@ -169,9 +175,9 @@ func badf(format string, args ...any) error { return badRequest{fmt.Errorf(forma
 func fail(w http.ResponseWriter, err error) {
 	var bad badRequest
 	switch {
-	case errors.As(err, &bad), errors.Is(err, engine.ErrNotRead):
+	case errors.As(err, &bad), errors.Is(err, engine.ErrNotRead), errors.Is(err, engine.ErrBadHandle):
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-	case errors.Is(err, errNoProfile):
+	case errors.Is(err, errNoProfile), errors.Is(err, engine.ErrGone):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, engine.ErrReadOnly):
 		writeError(w, http.StatusForbidden, "read_only", err.Error())
@@ -195,12 +201,16 @@ var errNoProfile = errors.New("no such connection")
 // readJSON decodes a JSON body strictly. Requiring the JSON type also keeps out plain
 // cross-site form posts, on top of CrossOriginProtection.
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	return readJSONMax(w, r, v, maxBody)
+}
+
+func readJSONMax(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
 	mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if mt != "application/json" {
 		writeError(w, http.StatusUnsupportedMediaType, "bad_request", "send application/json")
 		return false
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "bad JSON: "+err.Error())
@@ -661,6 +671,10 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 			fail(w, badf("unknown filter %q", c.Op))
 			return
 		}
+		if c.Value.Cut {
+			fail(w, badf("a filter needs the whole value, not a preview"))
+			return
+		}
 		q.Filter = append(q.Filter, tile.Condition{Field: c.Field, Op: op, Value: c.Value.value(kind)})
 	}
 	if in.After != nil {
@@ -686,7 +700,7 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 	// shortcut: a cursor-paged store's page cannot end early, because the cursor for the rest
 	// comes only with Done; when such a tile exists, ask it for fewer records instead.
 	budget, cut := engine.NewBudget(q.Limit, engine.BrowseBytes), false
-	err = conn.Browse(r.Context(), ref, l, q, func(f tile.Frame) error {
+	err = conn.BrowsePage(r.Context(), ref, l, q, func(f tile.Frame) error {
 		switch {
 		case f.Batch != nil && l.Paging != tile.PagingCursor:
 			keep, full := budget.Take(0, f.Batch)
@@ -713,6 +727,55 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 	}
 	out.More = cut || engine.MorePages(l, len(out.Rows), q.Limit, out.Cursor)
 	writeJSON(w, http.StatusOK, out)
+}
+
+// --- whole values ---
+
+// value answers with a value that a browse page showed a preview of, up to engine.ValueBytes.
+// A longer one comes back as a longer preview; valueDownload has all of it.
+func (s *Server) value(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Handle string `json:"handle"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	v, err := s.fetch(r, in.Handle, engine.ValueBytes)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]Cell{"value": encodeCell(v)})
+}
+
+func (s *Server) valueDownload(w http.ResponseWriter, r *http.Request) {
+	if crossSite(w, r) {
+		return
+	}
+	v, err := s.fetch(r, r.URL.Query().Get("handle"), 0)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	// Never a type a browser would render: the value is untrusted.
+	ext, mime := "bin", "application/octet-stream"
+	if v.Kind != tile.KindBytes && utf8.Valid(v.Raw) {
+		ext, mime = "txt", "text/plain; charset=utf-8"
+	}
+	h := w.Header()
+	h.Set("Content-Type", mime)
+	h.Set("Content-Disposition", attachment(cmp.Or(r.URL.Query().Get("name"), "value")+"."+ext))
+	h.Set("Cache-Control", "no-store")
+	w.Write(v.Raw)
+}
+
+func (s *Server) fetch(r *http.Request, handle string, limit int) (tile.Value, error) {
+	conn, release, err := s.api.acquire(r)
+	if err != nil {
+		return tile.Value{}, err
+	}
+	defer release()
+	return conn.Fetch(r.Context(), handle, limit)
 }
 
 // --- running scripts ---
@@ -841,7 +904,7 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 	}
 	budget, at := engine.NewBudget(s.maxRows, maxBytes), -1
 	confirm := func(p engine.Prompt) bool { return slices.Contains(in.Confirm, p.Statement) }
-	err = c.k.Run(r.Context(), in.SQL, engine.RunOptions{Confirm: confirm, OnStop: func(stmt int, finishing bool) {
+	err = c.k.Run(r.Context(), in.SQL, engine.RunOptions{Confirm: confirm, Preview: true, OnStop: func(stmt int, finishing bool) {
 		send(execEventJSON{T: "truncated", Stmt: stmt, Affected: int64(budget.Rows()), Finishing: finishing})
 	}}, func(stmt int, f tile.Frame) error {
 		at = stmt
@@ -882,7 +945,7 @@ func (s *Server) plan(w http.ResponseWriter, r *http.Request) {
 		Ref     refJSON      `json:"ref"`
 		Changes []changeJSON `json:"changes"`
 	}
-	if !readJSON(w, r, &in) {
+	if !readJSONMax(w, r, &in, maxPlan) {
 		return
 	}
 	if len(in.Changes) == 0 {

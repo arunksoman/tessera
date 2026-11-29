@@ -39,6 +39,8 @@ const (
 	MBrowseRequest      = "browser.request"
 	MEditorPlan         = "editor.plan"
 	MExplainRequest     = "explainer.request"
+	MFetchHandle        = "fetcher.handle"
+	MFetchRequest       = "fetcher.request"
 	MSessionExecute     = "session.execute"
 	MSessionPing        = "session.ping"
 	MSessionClose       = "session.close"
@@ -59,6 +61,7 @@ type Facets struct {
 	Editor       bool `json:"editor,omitempty"`
 	Explainer    bool `json:"explainer,omitempty"`
 	Loader       bool `json:"loader,omitempty"`
+	Fetcher      bool `json:"fetcher,omitempty"`
 	Pinger       bool `json:"pinger,omitempty"`
 }
 
@@ -160,6 +163,14 @@ type InsertRequest struct {
 	Ref    tile.ObjectRef `json:"ref"`
 	Fields []string       `json:"fields"`
 	Rows   [][]tile.Value `json:"rows"`
+}
+
+type HandleRequest struct {
+	Conn   uint64         `json:"conn"`
+	Ref    tile.ObjectRef `json:"ref"`
+	Layout tile.Layout    `json:"layout"`
+	Record []tile.Value   `json:"record"`
+	Field  int            `json:"field"`
 }
 
 type ExplainRequest struct {

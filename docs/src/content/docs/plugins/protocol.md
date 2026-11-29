@@ -83,7 +83,7 @@ A type assertion cannot cross a process, so the plugin reports its optional inte
 | Reported in | Facets |
 |---|---|
 | `handshake` reply | `config_warner` |
-| `tile.open` reply | `tree`, `tree_keys`, `tree_design`, `browser`, `editor`, `explainer`, `loader` |
+| `tile.open` reply | `tree`, `tree_keys`, `tree_design`, `browser`, `editor`, `explainer`, `loader`, `fetcher` |
 | `conn.session` reply | `pinger` |
 
 The host only calls methods of facets you reported.
@@ -116,6 +116,8 @@ Connection-level requests carry `conn`, the handle from `tile.open`.
 | `loader.insert_plan` | `{conn, ref, fields, rows}` | `Plan` |
 | `loader.insert_script` | `{conn, ref, fields, rows}` | `"text"` |
 | `explainer.request` | `{conn, text, format}` | `Request` |
+| `fetcher.handle` | `{conn, ref, layout, record, field}` | `"handle"` |
+| `fetcher.request` | `{conn, text}`, the handle as `text` | `Request` |
 | `session.execute` | `{session, request: {text, args}}` | `{stream}` |
 | `session.ping` | `{id}` | none |
 | `session.close` | `{id}` | none |

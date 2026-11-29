@@ -40,6 +40,16 @@ type (
 		ddl bool
 		err error
 	}
+	// valueMsg is a whole value fetched in place of a preview, and what to do with it.
+	valueMsg struct {
+		g        *grid
+		gen      int
+		row, col int
+		handle   string
+		value    tile.Value
+		err      error
+		then     func(tile.Value)
+	}
 	pageDoneMsg struct {
 		g      *grid
 		t      *tab
@@ -81,6 +91,8 @@ func (m *Model) onEvent(msg tea.Msg) (tea.Cmd, bool) {
 		msg.t.info = count(int(msg.n), "row") + " affected"
 	case runDoneMsg:
 		return m.onRunDone(msg), true
+	case valueMsg:
+		return m.onValue(msg), true
 	case pageDoneMsg:
 		return m.onPageDone(msg), true
 	case askMsg:
@@ -222,7 +234,7 @@ func (m *Model) runEditor(script bool) tea.Cmd {
 	m.status = ""
 	ctx := t.begin(m)
 	sink, onStop := m.sinkFor(t, func(i int) string { return fmt.Sprintf("Statement %d", i+1) })
-	opt := engine.RunOptions{Confirm: m.confirmFor(ctx, t.cs), OnStop: onStop}
+	opt := engine.RunOptions{Confirm: m.confirmFor(ctx, t.cs), OnStop: onStop, Preview: true}
 	ddl := t.cs.conn.IsDDL(text)
 	m.spawn(func() {
 		err := t.console.Run(ctx, text, opt, sink)
@@ -497,7 +509,7 @@ func (m *Model) loadPage(t *tab, g *grid) tea.Cmd {
 		rows, cut := 0, false
 		cursor := ""
 		budget := engine.NewBudget(browsePage, engine.BrowseBytes)
-		err := cs.conn.Browse(ctx, ref, layout, q, func(f tile.Frame) error {
+		err := cs.conn.BrowsePage(ctx, ref, layout, q, func(f tile.Frame) error {
 			if f.Batch != nil {
 				keep := *f.Batch
 				// A cursor-paged page cannot end early: its cursor comes only with Done.
@@ -607,12 +619,12 @@ func (m *Model) gridKey(key string) tea.Cmd {
 	case "]":
 		t.current = min(len(t.results)-1, t.current+1)
 	case "v":
-		m.showCell(g)
+		m.showCell(t, g)
 	case "enter":
 		if g.browse != nil && g.browse.editable() {
 			m.editCell(t, g)
 		} else {
-			m.showCell(g)
+			m.showCell(t, g)
 		}
 	case "e":
 		m.editCell(t, g)
@@ -661,19 +673,79 @@ func (m *Model) toggleSort(t *tab, g *grid) tea.Cmd {
 	return m.reload(t, g)
 }
 
-func (m *Model) showCell(g *grid) {
+// whole calls then with the value under the cursor, fetching it first when only a preview is
+// loaded and the rest can be read.
+func (m *Model) whole(t *tab, g *grid, then func(tile.Value)) {
+	row, col := g.row, g.col
+	v := g.rows[row][col]
+	if p, ok := g.pending[[2]int{row, col}]; ok {
+		v = p
+	}
+	if !v.Truncated || v.Handle == "" || g.browse == nil {
+		then(v)
+		return
+	}
+	if t.running {
+		m.setStatus("busy; wait for the page to load, or cancel it", true)
+		return
+	}
+	ctx, cancel := context.WithCancel(m.ctx)
+	t.cancel = cancel
+	t.running = true
+	t.started = m.now()
+	conn, gen := t.cs.conn, g.browse.gen
+	m.spawn(func() {
+		defer cancel()
+		got, err := conn.Fetch(ctx, v.Handle, engine.ValueBytes)
+		m.send(valueMsg{g, gen, row, col, v.Handle, got, err, func(v tile.Value) {
+			if t.grid() == g && g.row == row && g.col == col { // still looking at it
+				then(v)
+			}
+		}})
+	})
+}
+
+func (m *Model) onValue(msg valueMsg) tea.Cmd {
+	g := msg.g
+	if g.browse.gen != msg.gen {
+		return nil // a reload replaced this record, and its own page ends the running state
+	}
+	for _, t := range m.tabs {
+		if t.grid() == g {
+			t.running, t.cancel = false, nil
+		}
+	}
+	if g.rows[msg.row][msg.col].Handle != msg.handle {
+		return nil
+	}
+	if msg.err != nil {
+		m.setStatus(errText(msg.err), true)
+		return nil
+	}
+	// A longer preview of a very large value is shown, not kept.
+	if !msg.value.Truncated {
+		cell := &g.rows[msg.row][msg.col]
+		g.bytes += len(msg.value.Raw) - len(cell.Raw)
+		*cell = msg.value
+	}
+	msg.then(msg.value)
+	return nil
+}
+
+func (m *Model) showCell(t *tab, g *grid) {
 	if len(g.rows) == 0 || len(g.fields) == 0 {
 		return
 	}
-	v := g.rows[g.row][g.col]
-	if p, ok := g.pending[[2]int{g.row, g.col}]; ok {
-		v = p
-	}
+	name := g.fields[g.col].Name
+	m.whole(t, g, func(v tile.Value) { m.showValue(name, v) })
+}
+
+func (m *Model) showValue(name string, v tile.Value) {
 	text := "NULL"
 	switch v.Kind {
 	case tile.KindNull:
 	case tile.KindBytes:
-		text = fmt.Sprintf("%d bytes\n% x", len(v.Raw), v.Raw[:min(len(v.Raw), 4096)])
+		text = fmt.Sprintf("%d bytes\n% x", max(v.FullSize, int64(len(v.Raw))), v.Raw[:min(len(v.Raw), 4096)])
 	default:
 		lines := strings.Split(string(v.Raw), "\n")
 		for i := range lines {
@@ -681,7 +753,10 @@ func (m *Model) showCell(g *grid) {
 		}
 		text = strings.Join(lines, "\n")
 	}
-	m.push(newTextView(ioformat.Display(g.fields[g.col].Name), text))
+	if v.Truncated && v.Kind != tile.KindBytes {
+		text = fmt.Sprintf("The first %d of %d bytes. Export the table, or run tess query, to get all of it.\n\n", len(v.Raw), v.FullSize) + text
+	}
+	m.push(newTextView(ioformat.Display(name), text))
 }
 
 func (m *Model) editCell(t *tab, g *grid) {
@@ -694,15 +769,23 @@ func (m *Model) editCell(t *tab, g *grid) {
 		m.setStatus("this connection is read-only", true)
 	case len(g.rows) == 0:
 	default:
-		v := g.rows[g.row][g.col]
-		if p, ok := g.pending[[2]int{g.row, g.col}]; ok {
-			v = p
-		}
-		if err := canEditText(v); err != nil {
-			m.setStatus(err.Error(), true)
+		if v := g.rows[g.row][g.col]; v.Truncated && v.FullSize > maxEdit {
+			m.setStatus(fmt.Sprintf("this value is %d bytes, too large to edit here; use an UPDATE in the editor", v.FullSize), true)
 			return
 		}
-		m.push(newCellEdit(g, g.row, g.col, v, m.th.dark))
+		m.whole(t, g, func(v tile.Value) {
+			if err := canEditText(v); err != nil {
+				m.setStatus(err.Error(), true)
+				return
+			}
+			e := newCellEdit(g, g.row, g.col, v, m.th.dark)
+			// The text box drops lines past its limit, which would cut the stored value.
+			if v.Kind != tile.KindNull && e.area.Value() != string(v.Raw) {
+				m.setStatus("a text box here would change this value; use an UPDATE in the editor", true)
+				return
+			}
+			m.push(e)
+		})
 	}
 }
 

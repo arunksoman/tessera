@@ -53,6 +53,7 @@ A **tile** has a manifest and opens **connections**. A connection opens **sessio
 | `KeyDescriber` (tree facet) | | Key and foreign-key marks, following references |
 | `Browser` (conn facet) | | Browsing an object with server-side sort, filter, and paging |
 | `Editor` (conn facet) | | Inline editing with preview and conflict checks |
+| `Fetcher` (conn facet) | | Viewing and editing a whole value after a preview of it |
 | `Loader` (conn facet) | | Import, and export as statements |
 | `Designer` (tree facet) | | The structure designer and create scripts |
 | `Explainer` (conn facet) | | Explain in the TUI |

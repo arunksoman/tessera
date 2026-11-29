@@ -293,7 +293,7 @@ Design sections 6 and 11. Its own module in `plugins/duckdb`, because the DuckDB
 - [ ] Form view for single records
 - [ ] Insert, duplicate, and bulk delete rows
 - [ ] Visual filter builder plus raw expression
-- [ ] View and edit large values through `Handle`
+- [x] View and edit large values through `Handle`, in the web app and the TUI, and across the plugin protocol
 
 ### Structure
 

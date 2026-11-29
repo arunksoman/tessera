@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { api, ApiError, type Cell, type ExecEvent, type ExportFormat, type Field, type Prompt } from '#lib/api.ts';
+	import { isCut } from '#lib/cells.ts';
 	import { cost, hold, room } from '#lib/memory.ts';
 	import type { MenuItem } from '#lib/menu.ts';
 	import { beginStatement, resultCSV, resultJSON, resultJSONL } from '#lib/results.ts';
@@ -20,6 +21,8 @@
 		affected: number | null;
 		tag: string;
 		truncated: boolean;
+		/** Some values are previews, so a file of what is shown would be missing their ends. */
+		cut: boolean;
 		finishing: boolean;
 		error: string;
 		done: boolean;
@@ -57,7 +60,7 @@
 	function result(stmt: number): Result {
 		const i = results.findIndex((x) => x.stmt === stmt);
 		if (i >= 0) return results[i];
-		results.push({ stmt, fields: null, version: 0, affected: null, tag: '', truncated: false, finishing: false, error: '', done: false });
+		results.push({ stmt, fields: null, version: 0, affected: null, tag: '', truncated: false, cut: false, finishing: false, error: '', done: false });
 		return results[results.length - 1];
 	}
 
@@ -82,6 +85,7 @@
 				const r = result(e.stmt);
 				const rows = rowStore.get(e.stmt)!;
 				for (const row of e.rows) rows.push(row);
+				r.cut ||= e.rows.some((row) => row.some(isCut));
 				held += cost(e.rows);
 				hold(tab.id, held);
 				r.version++;
@@ -222,10 +226,10 @@
 			x: atPointer ? e.clientX : box.left,
 			y: atPointer ? e.clientY : box.bottom + 2,
 			items: [
-				{ label: 'CSV', icon: 'download', hint: 'formulas neutralized', action: () => download(r, 'csv', 'text/csv', resultCSV(f, rowsOf(r), true)) },
-				{ label: 'JSON', icon: 'download', action: () => download(r, 'json', 'application/json', resultJSON(f, rowsOf(r))) },
-				{ label: 'JSON Lines', icon: 'download', action: () => download(r, 'jsonl', 'application/x-ndjson', resultJSONL(f, rowsOf(r))) },
-				...(r.truncated ? ['separator' as const, all('CSV', 'csv'), all('JSON', 'json'), all('JSON Lines', 'jsonl')] : [])
+				{ label: 'CSV', icon: 'download', hint: r.cut ? 'has previews' : 'formulas neutralized', disabled: r.cut, action: () => download(r, 'csv', 'text/csv', resultCSV(f, rowsOf(r), true)) },
+				{ label: 'JSON', icon: 'download', disabled: r.cut, action: () => download(r, 'json', 'application/json', resultJSON(f, rowsOf(r))) },
+				{ label: 'JSON Lines', icon: 'download', disabled: r.cut, action: () => download(r, 'jsonl', 'application/x-ndjson', resultJSONL(f, rowsOf(r))) },
+				...(r.truncated || r.cut ? ['separator' as const, all('CSV', 'csv'), all('JSON', 'json'), all('JSON Lines', 'jsonl')] : [])
 			]
 		};
 	}
@@ -379,6 +383,12 @@
 								Showing the first {rowsOf(current).length.toLocaleString()} rows.
 								{current.done ? 'The statement ran to its end.' : 'The statement did not finish.'}
 							{/if}
+						</div>
+					{/if}
+					{#if current.cut}
+						<div class="note" role="status">
+							Values over 64 KiB are shown as previews. Open the table to view or edit a whole value, or use Export to run the query again and save every
+							row in full.
 						</div>
 					{/if}
 					<div class="grid-wrap">

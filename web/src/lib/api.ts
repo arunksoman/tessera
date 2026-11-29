@@ -1,7 +1,9 @@
 // Client for tess serve's /api. Values stay strings, so integers and decimals never pass
 // through a JavaScript number; bytes that are not UTF-8 arrive as {b64}.
 
-export type Cell = string | null | { b64: string };
+export type Cell = string | null | { b64: string } | Cut;
+/** The start of a large value. handle fetches the whole; without one it cannot be fetched. */
+export type Cut = ({ text: string } | { b64: string }) & { size: number; handle?: string };
 export type Field = { name: string; type?: string; kind: string };
 export type Segment = { kind: string; name: string };
 export type Ref = Segment[];
@@ -209,6 +211,10 @@ export const api = {
 	keys: (profile: string, ref: Ref) => call<Keys>('POST', `${conn(profile)}/keys`, { ref }),
 	browse: (profile: string, req: BrowseRequest, signal?: AbortSignal) =>
 		call<BrowseResult>('POST', `${conn(profile)}/browse`, req, signal),
+	/** The whole of a value a preview came from, or a longer preview of a very large one. */
+	value: (profile: string, handle: string) => call<{ value: Cell }>('POST', `${conn(profile)}/value`, { handle }),
+	/** A download link for the whole of a value, however large. */
+	valueURL: (profile: string, handle: string, name: string) => `${conn(profile)}/value?${new URLSearchParams({ handle, name })}`,
 	plan: (profile: string, ref: Ref, changes: Change[]) => call<Plan>('POST', `${conn(profile)}/plan`, { ref, changes }),
 	apply: (profile: string, id: string, confirm: boolean) =>
 		call<void>('POST', `${conn(profile)}/apply`, { id, confirm }),
@@ -285,19 +291,6 @@ export const api = {
 		}
 	}
 };
-
-/** Text for display only: never parsed as HTML. */
-export function cellText(c: Cell, max = 300): string {
-	if (c === null) return 'NULL';
-	if (typeof c === 'object') {
-		const bin = atob(c.b64);
-		let hex = '\\x';
-		for (let i = 0; i < Math.min(bin.length, max / 2); i++) hex += bin.charCodeAt(i).toString(16).padStart(2, '0');
-		return bin.length > max / 2 ? hex + '…' : hex;
-	}
-	const s = c.length > max ? c.slice(0, max) + '…' : c;
-	return s.replace(/\r?\n/g, '⏎').replace(/\t/g, '→');
-}
 
 export function randomId(): string {
 	const b = new Uint8Array(9);

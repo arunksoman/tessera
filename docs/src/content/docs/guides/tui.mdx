@@ -39,6 +39,8 @@ tess tui app      # open a saved profile
 
 `Ctrl+Enter` needs a terminal that can report it, so `F5` always works. Statements that need confirmation show a prompt before anything runs; see [Safety](/guides/safety/).
 
+A value over 64 KiB shows as a preview ending in `…`. In a browsed table with a primary key, `v` fetches and shows it, up to 1 MiB, and `Enter` fetches and edits it, up to 256 KiB; past that, use an `UPDATE` in the editor. A value the text box would change, such as one of more than 10,000 lines, is refused rather than edited.
+
 The grid holds at most 50,000 rows per result and 64 MiB per run, and all tabs together hold 256 MiB. Past that a read is cancelled and the grid says it was truncated. A statement that changes data, or runs inside an open transaction, is not cancelled: it runs to its end with its remaining rows discarded, unless you press `Esc`. Browsing stops loading at the same limits; filter to see the rest. Use [`tess query`](/guides/cli/) to stream results of any size.
 
 ## Browsing and editing

@@ -67,16 +67,17 @@ func TestBrowseEndsAPageOfLargeRecordsEarly(t *testing.T) {
 		More bool
 	}
 	ref := []map[string]string{{"kind": "schema", "name": "app"}, {"kind": "table", "name": "items"}}
-	if code := f.call("POST", "/api/conns/dev/browse", map[string]any{"ref": ref, "limit": 20}, &out); code != 200 {
+	if code := f.call("POST", "/api/conns/dev/browse", map[string]any{"ref": ref, "limit": 200}, &out); code != 200 {
 		t.Fatal(code)
 	}
-	if len(out.Rows) != 7 || !out.More {
+	// Previews of 64 KiB each, so the 8 MiB page holds 127 records rather than 8.
+	if len(out.Rows) != 127 || !out.More {
 		t.Fatalf("%d rows, more %v", len(out.Rows), out.More)
 	}
-	after := out.Rows[6]
+	after := out.Rows[126]
 	out.Rows = nil
-	f.call("POST", "/api/conns/dev/browse", map[string]any{"ref": ref, "limit": 20, "after": after}, &out)
-	if len(out.Rows) == 0 || out.Rows[0][0] != "8" {
+	f.call("POST", "/api/conns/dev/browse", map[string]any{"ref": ref, "limit": 200, "after": after}, &out)
+	if len(out.Rows) == 0 || out.Rows[0][0] != "128" {
 		t.Fatalf("the next page does not follow: %d", len(out.Rows))
 	}
 }

@@ -10,27 +10,46 @@ import (
 )
 
 // Cell is one value on the wire: null, a string, or {"b64": ...} for bytes that are not
-// UTF-8. Values stay text, so integers and decimals never pass through a JavaScript number.
+// UTF-8. A preview is {"text" or "b64": ..., "size": ..., "handle": ...}. Values stay text, so integers and decimals never pass through a JavaScript number.
 type Cell struct {
 	Null  bool
 	Text  string
 	Bytes []byte // set when the value is not valid UTF-8
+	// Cut marks a preview of a value of Size bytes, which Handle fetches if it is not empty.
+	Cut    bool
+	Size   int64
+	Handle string
 }
 
 func encodeCell(v tile.Value) Cell {
 	switch {
 	case v.Kind == tile.KindNull:
 		return Cell{Null: true}
-	case utf8.Valid(v.Raw):
-		return Cell{Text: string(v.Raw)}
 	}
-	return Cell{Bytes: append([]byte(nil), v.Raw...)}
+	c := Cell{Cut: v.Truncated, Size: v.FullSize, Handle: v.Handle}
+	if utf8.Valid(v.Raw) {
+		c.Text = string(v.Raw)
+	} else {
+		c.Bytes = append([]byte(nil), v.Raw...)
+	}
+	return c
 }
 
 func (c Cell) MarshalJSON() ([]byte, error) {
 	switch {
 	case c.Null:
 		return []byte("null"), nil
+	case c.Cut:
+		out := map[string]any{"size": c.Size}
+		if c.Bytes != nil {
+			out["b64"] = base64.StdEncoding.EncodeToString(c.Bytes)
+		} else {
+			out["text"] = c.Text
+		}
+		if c.Handle != "" {
+			out["handle"] = c.Handle
+		}
+		return json.Marshal(out)
 	case c.Bytes != nil:
 		return json.Marshal(map[string]string{"b64": base64.StdEncoding.EncodeToString(c.Bytes)})
 	}
@@ -45,9 +64,20 @@ func (c *Cell) UnmarshalJSON(b []byte) error {
 	}
 	if len(b) > 0 && b[0] == '{' {
 		var o struct {
-			B64 *string `json:"b64"`
+			B64    *string `json:"b64"`
+			Text   *string `json:"text"`
+			Size   *int64  `json:"size"`
+			Handle string  `json:"handle"`
 		}
-		if err := json.Unmarshal(b, &o); err != nil || o.B64 == nil {
+		err := json.Unmarshal(b, &o)
+		if err == nil && o.Size != nil {
+			c.Cut, c.Size, c.Handle = true, *o.Size, o.Handle
+		}
+		if err == nil && c.Cut && o.Text != nil {
+			c.Text = *o.Text
+			return nil
+		}
+		if err != nil || o.B64 == nil {
 			return fmt.Errorf("a value is a string, null, or {\"b64\": ...}")
 		}
 		raw, err := base64.StdEncoding.DecodeString(*o.B64)
@@ -72,10 +102,12 @@ func (c Cell) value(kind tile.ValueKind) tile.Value {
 	switch {
 	case c.Null:
 		return tile.Value{Kind: tile.KindNull}
-	case c.Bytes != nil:
-		return tile.Value{Kind: kind, Raw: c.Bytes}
 	}
-	return tile.Value{Kind: kind, Raw: []byte(c.Text)}
+	v := tile.Value{Kind: kind, Raw: []byte(c.Text), Truncated: c.Cut, FullSize: c.Size, Handle: c.Handle}
+	if c.Bytes != nil {
+		v.Raw = c.Bytes
+	}
+	return v
 }
 
 var kindNames = map[tile.ValueKind]string{

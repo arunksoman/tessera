@@ -29,7 +29,7 @@ Plugins are published: the official DuckDB plugin since November 2026. The contr
 Ordered by how soon a Redis or MongoDB tile would hit each one.
 
 1. **Transactions that are API calls, not statements.** MongoDB transactions run through driver session calls, not query text, so `Classification.Tx` never sees them. *Try:* an optional `Transactor` session facet with `Begin`, `Commit`, and `Rollback` methods. The console would call it from UI buttons, shown only when `tx.multi` is supported.
-2. **Large values.** Redis strings, lists, and hashes can be hundreds of megabytes. Design section 2 describes `Value.Truncated`, `FullSize`, and `Handle`, but none of them are built. *Try:* add them, with a `Fetcher` facet that reads a value by handle in pages.
+2. **Large values.** `Value.Truncated`, `FullSize`, and `Handle`, `Request.Preview`, and the `Fetcher` facet are built. Open: a fetch returns a value in one piece, so a Redis hash of hundreds of megabytes needs a `Fetcher` that reads in pages, and a tile that honours `Request.Preview` at the server.
 3. **Filter and sort ability per field.** Redis `SCAN` filters only by key pattern and cannot sort. MongoDB can do both on any path. Today a tile can only return an error from `BrowseRequest`. *Try:* add `Layout.Sortable` and per-field allowed `FilterOp`s, so front-ends offer only what works.
 4. **Editing documents and keys.**
    - `Change.Set` holds flat field names. Nested document paths work only by tile convention ("a.b.c"), which is ambiguous when a field name contains a dot.

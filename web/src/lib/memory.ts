@@ -1,6 +1,7 @@
 // What results count for in the page, so many tabs together stay bounded. The numbers match
 // the server's in internal/engine/budget.go. Tested by scripts/memory.test.mjs.
 import type { Cell } from './api.ts';
+import { cellSource } from './cells.ts';
 
 export const RESULT_ROWS = 50_000;
 export const RESULT_BYTES = 64 * 2 ** 20;
@@ -11,7 +12,7 @@ export function cost(rows: Cell[][]): number {
 	let n = 0;
 	for (const row of rows) {
 		n += 32 * row.length;
-		for (const c of row) if (c !== null) n += typeof c === 'string' ? c.length : c.b64.length;
+		for (const c of row) n += cellSource(c).length;
 	}
 	return n;
 }

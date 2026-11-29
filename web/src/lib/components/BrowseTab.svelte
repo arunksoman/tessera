@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { api, ApiError, cellText, type Cell, type Change, type Field, type Filter, type Keys, type Layout, type Plan } from '#lib/api.ts';
+	import { api, ApiError, type Cell, type Change, type Field, type Filter, type Keys, type Layout, type Plan } from '#lib/api.ts';
+	import { canEdit, cellText, isCut } from '#lib/cells.ts';
 	import { columnMarks, followFilters, withLayoutTypes } from '#lib/keys.ts';
 	import { cost, hold, RESULT_ROWS, room } from '#lib/memory.ts';
 	import type { MenuItem } from '#lib/menu.ts';
@@ -216,8 +217,27 @@
 
 	function editable(r: number, c: number) {
 		if (!editableTable) return false;
+		return fields[c]?.kind !== 'bytes' && canEdit(rows[r]?.[c]);
+	}
+
+	/** Replaces a preview with the whole value, so it edits, copies, and guards like any other. */
+	async function onfetch(r: number, c: number): Promise<Cell> {
+		const row = rows[r];
+		const cut = row[c];
+		if (!isCut(cut) || !cut.handle) return cut;
+		const { value } = await api.value(tab.profile, cut.handle);
+		if (rows[r] !== row) throw new Error('The table was reloaded meanwhile; try again.');
+		if (isCut(value)) return value; // too large to keep
+		row[c] = value;
+		held += cost([[value]]) - cost([[cut]]);
+		hold(tab.id, held);
+		version++;
+		return value;
+	}
+
+	function download(r: number, c: number) {
 		const v = rows[r]?.[c];
-		return fields[c]?.kind !== 'bytes' && (v === null || typeof v === 'string');
+		return isCut(v) && v.handle ? api.valueURL(tab.profile, v.handle, fields[c].name) : undefined;
 	}
 
 	function onedit(r: number, c: number, v: Cell) {
@@ -309,7 +329,7 @@
 				<span class="chip mono">
 					{f.field}
 					{ops.find((o) => o.op === f.op)?.label}
-					{#if f.value !== null}<q>{f.value}</q>{/if}
+					{#if f.value !== null}<q>{short(f.value)}</q>{/if}
 					<button aria-label="Remove filter" onclick={() => removeFilter(i)}>✕</button>
 				</span>
 			{/each}
@@ -346,6 +366,8 @@
 				label={tab.title}
 				{marks}
 				onfollow={follow}
+				{onfetch}
+				{download}
 				{menu}
 			/>
 		{:else if loading}
