@@ -325,7 +325,7 @@ func (g *grid) changes() tile.ChangeSet {
 // canEditText reports whether a single-line or multi-line text box would keep the value exact.
 func canEditText(v tile.Value) error {
 	if v.Truncated || len(v.Raw) > maxEdit {
-		return fmt.Errorf("this value is %d bytes, too large to edit here; use an UPDATE in the editor", max(v.FullSize, int64(len(v.Raw))))
+		return fmt.Errorf("this value is %d bytes, too large to edit here; use an UPDATE in the editor", max(int(v.FullSize), len(v.Raw)))
 	}
 	if v.Kind == tile.KindBytes {
 		return fmt.Errorf("binary values cannot be edited here; use an UPDATE in the editor")

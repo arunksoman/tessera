@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"unicode/utf8"
 
 	"github.com/arunksoman/tessera/tile"
@@ -26,7 +27,7 @@ func encodeCell(v tile.Value) Cell {
 	case v.Kind == tile.KindNull:
 		return Cell{Null: true}
 	}
-	c := Cell{Cut: v.Truncated, Size: v.FullSize, Handle: v.Handle}
+	c := Cell{Cut: v.Truncated, Size: int64(v.FullSize)}
 	if utf8.Valid(v.Raw) {
 		c.Text = string(v.Raw)
 	} else {
@@ -103,7 +104,7 @@ func (c Cell) value(kind tile.ValueKind) tile.Value {
 	case c.Null:
 		return tile.Value{Kind: tile.KindNull}
 	}
-	v := tile.Value{Kind: kind, Raw: []byte(c.Text), Truncated: c.Cut, FullSize: c.Size, Handle: c.Handle}
+	v := tile.Value{Kind: kind, Raw: []byte(c.Text), Truncated: c.Cut, FullSize: uint32(max(0, min(c.Size, math.MaxUint32)))}
 	if c.Bytes != nil {
 		v.Raw = c.Bytes
 	}

@@ -365,15 +365,15 @@ const (
 )
 
 // Value is canonical bytes, so the common path needs no decode and no re-encode.
+//
+// Streams hold millions of these, so the fields are ordered to fit 32 bytes; see TestValueSize.
 type Value struct {
 	Kind ValueKind `json:"kind"`
-	Raw  []byte    `json:"raw,omitempty"`
-	// Truncated marks a preview: Raw is the start of a value of FullSize bytes, or of unknown
-	// size when FullSize is negative. Only a Request with a Preview returns any.
-	Truncated bool  `json:"truncated,omitempty"`
-	FullSize  int64 `json:"full_size,omitempty"`
-	// Handle fetches the whole value through Fetcher. Empty means it cannot be fetched.
-	Handle string `json:"handle,omitempty"`
+	// Truncated marks a preview: Raw is the start of a value of FullSize bytes, where 0 means
+	// unknown. Only a Request with a Preview returns any, and Fetcher reads the rest.
+	Truncated bool   `json:"truncated,omitempty"`
+	FullSize  uint32 `json:"full_size,omitempty"` // at most 4 GiB, past what databases store
+	Raw       []byte `json:"raw,omitempty"`
 }
 
 // Text returns a Value holding s.

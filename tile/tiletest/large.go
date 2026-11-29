@@ -87,7 +87,7 @@ func testLargeValue(t *testing.T, h Harness) {
 		t.Fatalf("%d rows", len(rows))
 	}
 	v := rows[0][1]
-	if !v.Truncated || len(v.Raw) > limit || len(v.Raw) < limit-3 || !strings.HasPrefix(whole, string(v.Raw)) || v.FullSize != int64(len(whole)) {
+	if !v.Truncated || len(v.Raw) > limit || len(v.Raw) < limit-3 || !strings.HasPrefix(whole, string(v.Raw)) || int(v.FullSize) != len(whole) {
 		t.Fatalf("preview: %d bytes, truncated %v, full size %d of %d", len(v.Raw), v.Truncated, v.FullSize, len(whole))
 	}
 	if rows[0][0].Truncated || rows[1][1].Truncated || string(rows[1][1].Raw) != "small" {

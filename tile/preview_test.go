@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+	"unsafe"
 )
 
 func TestPreviewCut(t *testing.T) {
@@ -48,4 +49,11 @@ func TestPreviewCut(t *testing.T) {
 		t.Error("a nil preview cut a value")
 	}
 	(&Preview{Bytes: 1}).Cut(Batch{})
+}
+
+// A wider Value slows every stream, as the benchmarks in CI showed.
+func TestValueSize(t *testing.T) {
+	if n := unsafe.Sizeof(Value{}); unsafe.Sizeof(uintptr(0)) == 8 && n != 32 {
+		t.Fatalf("a Value takes %d bytes", n)
+	}
 }

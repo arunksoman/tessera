@@ -143,9 +143,8 @@ func (c *Conn) Browse(ctx context.Context, ref tile.ObjectRef, l tile.Layout, q 
 	return c.readOnly(ctx, req, sink)
 }
 
-// BrowsePage is Browse for showing: large values come as previews, with a handle for Fetch where
-// the tile can give one. The fields that order the records stay whole, since the next page starts
-// from them.
+// BrowsePage is Browse for showing: large values come as previews, which Handle and Fetch read in
+// full. The fields that order the records stay whole, since the next page starts from them.
 func (c *Conn) BrowsePage(ctx context.Context, ref tile.ObjectRef, l tile.Layout, q tile.BrowseQuery, sink func(tile.Frame) error) error {
 	b, ok := c.conn.(tile.Browser)
 	if !ok {
@@ -162,19 +161,17 @@ func (c *Conn) BrowsePage(ctx context.Context, ref tile.ObjectRef, l tile.Layout
 			req.Preview.Whole = append(req.Preview.Whole, i)
 		}
 	}
-	fetcher, _ := c.conn.(tile.Fetcher)
-	return c.readOnly(ctx, req, func(f tile.Frame) error {
-		if f.Batch != nil && f.Batch.Rows > 0 && fetcher != nil {
-			width := len(f.Batch.Cells) / f.Batch.Rows
-			for i, v := range f.Batch.Cells {
-				if v.Truncated && v.Handle == "" { // Cut made its own copy of these cells
-					r := i / width * width
-					f.Batch.Cells[i].Handle = fetcher.Handle(ref, l, f.Batch.Cells[r:r+width], i-r)
-				}
-			}
-		}
-		return sink(f)
-	})
+	return c.readOnly(ctx, req, sink)
+}
+
+// Handle names one field of a record read by BrowsePage, for Fetch. It is empty when the value
+// cannot be read again.
+func (c *Conn) Handle(ref tile.ObjectRef, l tile.Layout, record []tile.Value, field int) string {
+	f, ok := c.conn.(tile.Fetcher)
+	if !ok {
+		return ""
+	}
+	return f.Handle(ref, l, record, field)
 }
 
 // ErrGone means the record a value handle named is not there any more.
@@ -212,9 +209,6 @@ func (c *Conn) Fetch(ctx context.Context, handle string, max int) (tile.Value, e
 	})
 	if err == nil && !found {
 		err = ErrGone
-	}
-	if out.Truncated {
-		out.Handle = handle
 	}
 	return out, err
 }

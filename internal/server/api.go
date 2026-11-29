@@ -700,18 +700,29 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 	// shortcut: a cursor-paged store's page cannot end early, because the cursor for the rest
 	// comes only with Done; when such a tile exists, ask it for fewer records instead.
 	budget, cut := engine.NewBudget(q.Limit, engine.BrowseBytes), false
+	add := func(b *tile.Batch) {
+		rows := encodeRows(b)
+		for r, row := range rows {
+			for i := range row {
+				if row[i].Cut {
+					row[i].Handle = conn.Handle(ref, l, b.Cells[r*len(row):(r+1)*len(row)], i)
+				}
+			}
+		}
+		out.Rows = append(out.Rows, rows...)
+	}
 	err = conn.BrowsePage(r.Context(), ref, l, q, func(f tile.Frame) error {
 		switch {
 		case f.Batch != nil && l.Paging != tile.PagingCursor:
 			keep, full := budget.Take(0, f.Batch)
-			out.Rows = append(out.Rows, encodeRows(&keep)...)
+			add(&keep)
 			if cut = full; cut {
 				return engine.ErrStop
 			}
 		case f.Schema != nil:
 			out.Fields = encodeFields(f.Schema.Fields)
 		case f.Batch != nil:
-			out.Rows = append(out.Rows, encodeRows(f.Batch)...)
+			add(f.Batch)
 		case f.Done != nil:
 			out.Cursor = f.Done.Cursor
 		}
@@ -745,7 +756,11 @@ func (s *Server) value(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]Cell{"value": encodeCell(v)})
+	out := encodeCell(v)
+	if out.Cut {
+		out.Handle = in.Handle
+	}
+	writeJSON(w, http.StatusOK, map[string]Cell{"value": out})
 }
 
 func (s *Server) valueDownload(w http.ResponseWriter, r *http.Request) {

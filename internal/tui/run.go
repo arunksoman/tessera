@@ -45,7 +45,6 @@ type (
 		g        *grid
 		gen      int
 		row, col int
-		handle   string
 		value    tile.Value
 		err      error
 		then     func(tile.Value)
@@ -681,7 +680,7 @@ func (m *Model) whole(t *tab, g *grid, then func(tile.Value)) {
 	if p, ok := g.pending[[2]int{row, col}]; ok {
 		v = p
 	}
-	if !v.Truncated || v.Handle == "" || g.browse == nil {
+	if !v.Truncated || g.browse == nil {
 		then(v)
 		return
 	}
@@ -693,11 +692,14 @@ func (m *Model) whole(t *tab, g *grid, then func(tile.Value)) {
 	t.cancel = cancel
 	t.running = true
 	t.started = m.now()
-	conn, gen := t.cs.conn, g.browse.gen
+	conn, gen, ref, layout, record := t.cs.conn, g.browse.gen, g.browse.ref, g.browse.layout, slices.Clone(g.rows[row])
 	m.spawn(func() {
 		defer cancel()
-		got, err := conn.Fetch(ctx, v.Handle, engine.ValueBytes)
-		m.send(valueMsg{g, gen, row, col, v.Handle, got, err, func(v tile.Value) {
+		got, err := v, error(nil)
+		if handle := conn.Handle(ref, layout, record, col); handle != "" {
+			got, err = conn.Fetch(ctx, handle, engine.ValueBytes)
+		}
+		m.send(valueMsg{g, gen, row, col, got, err, func(v tile.Value) {
 			if t.grid() == g && g.row == row && g.col == col { // still looking at it
 				then(v)
 			}
@@ -714,9 +716,6 @@ func (m *Model) onValue(msg valueMsg) tea.Cmd {
 		if t.grid() == g {
 			t.running, t.cancel = false, nil
 		}
-	}
-	if g.rows[msg.row][msg.col].Handle != msg.handle {
-		return nil
 	}
 	if msg.err != nil {
 		m.setStatus(errText(msg.err), true)
@@ -745,7 +744,7 @@ func (m *Model) showValue(name string, v tile.Value) {
 	switch v.Kind {
 	case tile.KindNull:
 	case tile.KindBytes:
-		text = fmt.Sprintf("%d bytes\n% x", max(v.FullSize, int64(len(v.Raw))), v.Raw[:min(len(v.Raw), 4096)])
+		text = fmt.Sprintf("%d bytes\n% x", max(int(v.FullSize), len(v.Raw)), v.Raw[:min(len(v.Raw), 4096)])
 	default:
 		lines := strings.Split(string(v.Raw), "\n")
 		for i := range lines {

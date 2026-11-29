@@ -1,6 +1,7 @@
 package tile
 
 import (
+	"math"
 	"slices"
 	"unicode/utf8"
 )
@@ -29,7 +30,7 @@ func (p *Preview) Cut(b Batch) Batch {
 			b.Cells, copied = slices.Clone(b.Cells), true
 		}
 		if !v.Truncated {
-			v.Truncated, v.FullSize = true, int64(len(v.Raw))
+			v.Truncated, v.FullSize = true, uint32(min(uint64(len(v.Raw)), math.MaxUint32))
 		}
 		n := p.Bytes
 		if v.Kind != KindBytes {
