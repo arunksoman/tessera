@@ -300,7 +300,7 @@ func startWith(t *testing.T, e *engine.Engine, st *store.Store, s setup) *app {
 		a.p.Run()
 	}()
 	t.Cleanup(func() {
-		a.p.Quit()
+		a.p.Send(tea.QuitMsg{}) // Program.Quit is dropped before Run has started; Send waits for it
 		<-a.done
 		a.m.Close()
 		st.Close()
