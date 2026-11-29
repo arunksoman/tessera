@@ -1,7 +1,9 @@
 <script lang="ts">
-	import { cellText, type Cell, type Field } from '#lib/api.ts';
+	import type { Cell, Field } from '#lib/api.ts';
+	import { cellSource, cellText, formatSize, isCut, keepNewlines, needsRoom } from '#lib/cells.ts';
 	import { rowJSON, rowTSV, type Mark } from '#lib/keys.ts';
 	import { copyText, type MenuAt, type MenuItem } from '#lib/menu.ts';
+	import { app } from '#lib/state.svelte.ts';
 	import { tick } from 'svelte';
 	import ContextMenu from './ContextMenu.svelte';
 	import Dialog from './Dialog.svelte';
@@ -22,6 +24,8 @@
 		label = 'Results',
 		marks = {},
 		onfollow,
+		onfetch,
+		download,
 		menu
 	}: {
 		fields: Field[];
@@ -39,6 +43,10 @@
 		marks?: Record<string, Mark>;
 		/** Opens the record a foreign key cell refers to. */
 		onfollow?: (r: number, c: number) => void;
+		/** Fetches the whole of a previewed value and keeps it in rows. Throws if it cannot. */
+		onfetch?: (r: number, c: number) => Promise<Cell>;
+		/** A link to the whole of a previewed value, or nothing when it cannot be fetched. */
+		download?: (r: number, c: number) => string | undefined;
 		/** Extra context menu items for a cell, or for a column header when r is null. */
 		menu?: (r: number | null, c: number) => MenuItem[];
 	} = $props();
@@ -53,7 +61,10 @@
 	let widths = $state<number[]>([]);
 	let active = $state<{ r: number; c: number } | null>(null);
 	let editing = $state<{ r: number; c: number; text: string; isNull: boolean } | null>(null);
-	let viewing = $state<{ title: string; text: string } | null>(null);
+	let viewing = $state<{ title: string; text: string; note: string; link?: string } | null>(null);
+	// A value too long or tall for the editor in its cell.
+	let large = $state<{ r: number; c: number; text: string; original: string } | null>(null);
+	let fetching = $state(false);
 	let menuAt = $state<MenuAt | null>(null);
 
 	$effect(() => {
@@ -61,6 +72,7 @@
 		widths = fields.map((f) => Math.min(340, Math.max(90, f.name.length * 8 + (f.type?.length ?? 0) * 6 + 56)));
 		active = null;
 		editing = null;
+		large = null;
 	});
 
 	const count = $derived((void version, rows.length));
@@ -116,35 +128,84 @@
 		scrollIntoView(active.r);
 	}
 
-	function open(r: number, c: number) {
-		if (editable?.(r, c)) {
-			const v = valueAt(r, c);
-			editing = { r, c, text: typeof v === 'string' ? v : '', isNull: v === null };
-		} else view(r, c);
-	}
-
-	function view(r: number, c: number) {
+	/** The value at a cell, fetched first if only a preview is loaded and the rest can be read. */
+	async function whole(r: number, c: number): Promise<Cell> {
 		const v = valueAt(r, c);
-		viewing = { title: fields[c].name, text: typeof v === 'string' ? v : cellText(v, 1_000_000) };
+		if (!isCut(v) || !v.handle || !onfetch) return v;
+		fetching = true;
+		try {
+			return await onfetch(r, c);
+		} finally {
+			fetching = false;
+		}
 	}
 
-	const fullText = (v: Cell) => (v === null ? '' : typeof v === 'string' ? v : cellText(v, 1_000_000));
-	const rowAt = (r: number) => fields.map((_, c) => valueAt(r, c));
+	/** Runs f on whole values, and says why not when one cannot be had. */
+	async function withWhole(r: number, cols: number[], f: (values: Cell[]) => void) {
+		try {
+			const values: Cell[] = [];
+			for (const c of cols) values.push(await whole(r, c));
+			const cut = values.find(isCut);
+			if (!cut) return f(values);
+			app.notify(
+				cut.handle
+					? `This value is ${formatSize(cut.size)}, too large to load here. Use View value to download it.`
+					: 'Only a preview of this value is loaded. Export every row to get all of it.',
+				'error'
+			);
+		} catch (e) {
+			app.notify((e as Error).message, 'error');
+		}
+	}
+
+	function open(r: number, c: number) {
+		if (!editable?.(r, c)) return view(r, c);
+		const v = valueAt(r, c);
+		// Synchronous for a value already here, so typing right after Enter goes into the editor.
+		if (!isCut(v)) return edit(r, c, v);
+		return withWhole(r, [c], ([got]) => edit(r, c, got));
+	}
+
+	function edit(r: number, c: number, v: Cell) {
+		if (v !== null && typeof v !== 'string') return view(r, c);
+		const text = v ?? '';
+		if (needsRoom(text)) large = { r, c, text, original: text };
+		else editing = { r, c, text, isNull: v === null };
+	}
+
+	async function view(r: number, c: number) {
+		try {
+			const v = await whole(r, c);
+			const note = isCut(v) ? `The first ${formatSize(cellSource(v).length)} of ${formatSize(v.size)}.` : '';
+			viewing = { title: fields[c].name, text: typeof v === 'string' ? v : cellText(v, 5_000_000), note, link: isCut(v) ? download?.(r, c) : undefined };
+		} catch (e) {
+			app.notify((e as Error).message, 'error');
+		}
+	}
+
+	const fullText = (v: Cell) => (v === null ? '' : typeof v === 'string' ? v : cellText(v, 5_000_000));
+	const copyCell = (r: number, c: number) => withWhole(r, [c], ([v]) => copyText(fullText(v)));
+	const copyRow = (r: number, text: (row: Cell[]) => string) =>
+		withWhole(
+			r,
+			fields.map((_, c) => c),
+			(row) => copyText(text(row))
+		);
 
 	function cellItems(r: number, c: number): MenuItem[] {
 		const v = valueAt(r, c);
 		const canEdit = !!editable?.(r, c);
 		const items: MenuItem[] = [
-			{ label: 'Copy value', icon: 'copy', hint: 'Ctrl+C', action: () => copyText(fullText(v)) },
-			{ label: 'Copy row', action: () => copyText(rowTSV(rowAt(r))) },
-			{ label: 'Copy row as JSON', action: () => copyText(rowJSON(fields.map((f) => f.name), rowAt(r))) },
+			{ label: 'Copy value', icon: 'copy', hint: 'Ctrl+C', action: () => copyCell(r, c) },
+			{ label: 'Copy row', action: () => copyRow(r, rowTSV) },
+			{ label: 'Copy row as JSON', action: () => copyRow(r, (row) => rowJSON(fields.map((f) => f.name), row)) },
 			{ label: 'Copy column name', action: () => copyText(fields[c].name) },
 			'separator',
 			{ label: 'View value', icon: 'eye', hint: canEdit ? '' : 'Enter', action: () => view(r, c) }
 		];
 		if (canEdit) {
 			items.push({ label: 'Edit cell', icon: 'edit', hint: 'Enter', action: () => open(r, c) });
-			items.push({ label: 'Set NULL', disabled: v === null, action: () => onedit?.(r, c, null) });
+			items.push({ label: 'Set NULL', disabled: v === null, action: () => withWhole(r, [c], () => onedit?.(r, c, null)) });
 		}
 		if (isPending(r, c)) items.push({ label: 'Revert change', action: () => onedit?.(r, c, rows[r][c]) });
 		return [...items, 'separator', ...(menu?.(r, c) ?? [])];
@@ -211,9 +272,13 @@
 			e.preventDefault();
 			moves[e.key]();
 		} else if ((e.ctrlKey || e.metaKey) && e.key === 'c' && active) {
-			const v = valueAt(a.r, a.c);
-			navigator.clipboard?.writeText(v === null ? '' : typeof v === 'string' ? v : cellText(v, 1_000_000));
+			copyCell(a.r, a.c);
 		}
+	}
+
+	function focusStart(el: HTMLTextAreaElement) {
+		el.focus();
+		el.setSelectionRange(0, 0);
 	}
 
 	function editKey(e: KeyboardEvent) {
@@ -227,6 +292,13 @@
 			editing = null;
 			viewport.focus();
 		}
+	}
+
+	function commitLarge(v: Cell) {
+		if (!large) return;
+		onedit?.(large.r, large.c, v);
+		large = null;
+		viewport.focus();
 	}
 
 	function focusInput(el: HTMLTextAreaElement) {
@@ -246,6 +318,7 @@
 	bind:clientHeight={height}
 	onscroll={() => (scrollTop = viewport.scrollTop)}
 	onkeydown={keydown}
+	aria-busy={fetching}
 	style:--cols={template}
 >
 	<div class="header" role="row" style:width="{totalWidth}px">
@@ -285,6 +358,8 @@
 						tabindex="-1"
 						class:null={v === null}
 						class:pending={isPending(r, c)}
+						class:cut={isCut(v)}
+						title={isCut(v) ? `A preview of ${formatSize(v.size)}` : undefined}
 						class:active={active?.r === r && active?.c === c}
 						class:numeric={f.kind === 'int' || f.kind === 'decimal' || f.kind === 'float'}
 						class:link={followable(c) && v !== null}
@@ -338,7 +413,28 @@
 
 {#if viewing}
 	<Dialog title={viewing.title} wide onclose={() => (viewing = null)}>
+		{#if viewing.note}
+			<p class="muted" role="status">
+				{viewing.note}
+				{#if viewing.link}<a href={viewing.link} download>Download all of it</a>{:else}Export every row to get all of it.{/if}
+			</p>
+		{/if}
 		<pre class="value mono">{viewing.text}</pre>
+	</Dialog>
+{/if}
+
+{#if large}
+	<Dialog title="Edit {fields[large.c]?.name}" wide onclose={() => (large = null)}>
+		<textarea class="large mono" aria-label="Edit {fields[large.c]?.name}" bind:value={large.text} spellcheck="false" use:focusStart></textarea>
+		{#snippet footer()}
+			<button class="btn" onclick={() => commitLarge(null)}>Set NULL</button>
+			<span class="spacer"></span>
+			<button class="btn" onclick={() => (large = null)}>Cancel</button>
+			<button
+				class="btn primary"
+				onclick={() => large && commitLarge(large.text === large.original ? large.original : keepNewlines(large.original, large.text))}>Keep change</button
+			>
+		{/snippet}
 	</Dialog>
 {/if}
 
@@ -517,6 +613,24 @@
 	.td.null {
 		color: var(--muted);
 		font-style: italic;
+	}
+	/* A marker for the rest of a previewed value. */
+	.td.cut {
+		border-right: 3px double var(--slate);
+	}
+	.large {
+		width: 100%;
+		height: 55vh;
+		resize: vertical;
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		background: var(--surface);
+		padding: 8px;
+		font-size: 12px;
+		line-height: 1.5;
+	}
+	.spacer {
+		flex: 1;
 	}
 	.td.pending {
 		background: var(--pending);

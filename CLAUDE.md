@@ -64,6 +64,8 @@ Check grid themes with `PLAYWRIGHT_DIR=<dir> node web/spikes/grid/theme.mjs`.
 
 Check the built app under the real CSP in three browsers with `PLAYWRIGHT_DIR=<dir> node web/spikes/csp/check.mjs`. It needs `make` and the compose PostgreSQL. `cd web && npm run lint` bans `{@html}` and DOM HTML sinks.
 
+Check large values end to end in three browsers on SQLite with `PLAYWRIGHT_DIR=<dir> node web/spikes/large/check.mjs`.
+
 Check the SQL tab end to end in three browsers against PostgreSQL, MySQL, MariaDB, and SQLite with `PLAYWRIGHT_DIR=<dir> node web/spikes/sqltab/check.mjs`; it covers format, run current statement, result export, and manual commit. It needs `make` and the compose servers. `BROWSERS` and `DBS` limit the runs.
 
 A release comes from pushing an annotated tag like `v0.1.0` on a commit in `main`. The tag message becomes the release notes, and `scripts/release-build.sh` sets the version through `-X main.version`.
@@ -92,6 +94,7 @@ Dependencies point one way: `cmd/tess` → `internal/cli` → `internal/tui` →
 ### Invariants that are easy to break
 
 - **Streaming:** results flow as `Schema`, then `Batch` frames, then `Done`, pulled through `ResultStream.Next`. Never collect a whole result in memory. `Value.Raw` is valid only until the next `Next`, so copy anything kept.
+- **Previews only on request:** a value is shortened only when `Request.Preview` is set, which front-ends do for showing. Exports, imports, plans, and the CLI must see whole values, and the engine refuses a plan that holds a preview.
 - **Lossless values:** values stay canonical bytes. Integers and decimals never pass through a float.
 - **Cancel and early close must stop the server's work.** PostgreSQL uses a server cancel. MySQL needs `KILL QUERY` on a second connection, because cancelling the driver's context only drops the socket while the statement keeps running, and closing driver rows reads every remaining row. So the MySQL tile deliberately gives the driver a non-cancelling context.
 - **`ErrStop` is not a cancel.** When a sink is full, the engine cancels only a read outside a transaction. A write, or anything in a transaction, drains to its end with rows discarded, because cancelling rolls back MariaDB's `RETURNING` writes and aborts PostgreSQL transactions. Cancelling the context always stops the server. Front-ends bound what they hold with `engine.Budget`; its numbers are repeated in `web/src/lib/memory.ts`.

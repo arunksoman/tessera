@@ -46,6 +46,8 @@ func TestWireNames(t *testing.T) {
 		{tile.StructureChange{Op: tile.OpFieldAlter, Name: "n", Field: &tile.FieldDef{Name: "b"}, From: &tile.FieldDef{Name: "a"}},
 			`{"op":"field.alter","name":"n","field":{"name":"b","type":""},"from":{"name":"a","type":""}}`},
 		{OpenRequest{Env: 1, Files: &tile.FileLimit{Dir: "/d"}}, `{"config":{"values":null},"env":1,"files":{"dir":"/d"}}`},
+		{tile.Value{Kind: tile.KindText, Raw: []byte("x"), Truncated: true, FullSize: 9}, `{"kind":5,"truncated":true,"full_size":9,"raw":"eA=="}`},
+		{tile.Request{Text: "x", Preview: &tile.Preview{Bytes: 4, Whole: []int{0}}}, `{"text":"x","preview":{"bytes":4,"whole":[0]}}`},
 		{tile.PlanStep{Request: tile.Request{Text: "x"}, ExpectRows: -1}, `{"request":{"text":"x"},"preview":"","expect_rows":-1}`},
 	}
 	for _, c := range cases {

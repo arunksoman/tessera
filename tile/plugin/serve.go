@@ -138,7 +138,7 @@ func (s *server) handle(ctx context.Context, method string, raw json.RawMessage)
 		return s.open(ctx, raw)
 	case MConnSession, MConnCaps, MConnPing, MConnClose, MTreeChildren, MTreeDescribe, MTreeKeys,
 		MTreeStructure, MTreePlanStructure, MTreeCreateScript, MLoaderInsertPlan, MLoaderInsertScript,
-		MLangSplit, MLangClassify, MLangRedact, MBrowseLayout, MBrowseRequest, MEditorPlan, MExplainRequest:
+		MLangSplit, MLangClassify, MLangRedact, MBrowseLayout, MBrowseRequest, MEditorPlan, MExplainRequest, MFetchHandle, MFetchRequest:
 		return s.handleConn(ctx, method, raw)
 	case MSessionExecute:
 		req, err := decode[ExecuteRequest](raw)
@@ -160,7 +160,7 @@ func (s *server) handle(ctx context.Context, method string, raw json.RawMessage)
 			cancel()
 			return nil, err
 		}
-		return StreamReply{Stream: s.add(&ownedStream{ResultStream: st, cancel: cancel})}, nil
+		return StreamReply{Stream: s.add(&ownedStream{ResultStream: st, cancel: cancel, preview: req.Request.Preview})}, nil
 	case MSessionPing:
 		ref, err := decode[Ref](raw)
 		if err != nil {
@@ -235,11 +235,12 @@ func (s *server) open(ctx context.Context, raw json.RawMessage) (any, error) {
 	_, editor := c.(tile.Editor)
 	_, explainer := c.(tile.Explainer)
 	_, loader := c.(tile.Loader)
+	_, fetcher := c.(tile.Fetcher)
 	tree := c.Tree()
 	_, keys := tree.(tile.KeyDescriber)
 	_, design := tree.(tile.Designer)
 	reply := OpenReply{Conn: s.add(sv), Facets: Facets{Tree: tree != nil, TreeKeys: keys, TreeDesign: design,
-		Browser: browser, Editor: editor, Explainer: explainer, Loader: loader}}
+		Browser: browser, Editor: editor, Explainer: explainer, Loader: loader, Fetcher: fetcher}}
 	if sv.lang != nil {
 		reply.Language = sv.lang.ID()
 	}
@@ -249,7 +250,18 @@ func (s *server) open(ctx context.Context, raw json.RawMessage) (any, error) {
 // ownedStream ends its context once closed.
 type ownedStream struct {
 	tile.ResultStream
-	cancel context.CancelFunc
+	cancel  context.CancelFunc
+	preview *tile.Preview
+}
+
+// Next shortens values here, so a large one never crosses to the host.
+func (o *ownedStream) Next(ctx context.Context) (tile.Frame, error) {
+	f, err := o.ResultStream.Next(ctx)
+	if f.Batch != nil && o.preview != nil {
+		b := o.preview.Cut(*f.Batch)
+		f.Batch = &b
+	}
+	return f, err
 }
 
 func (o *ownedStream) Close() error {
@@ -411,6 +423,26 @@ func (s *server) handleConn(ctx context.Context, method string, raw json.RawMess
 			return nil, errors.New("connection cannot edit")
 		}
 		return e.Plan(req.Ref, req.Layout, req.Changes)
+	case MFetchHandle:
+		req, err := decode[HandleRequest](raw)
+		if err != nil {
+			return nil, err
+		}
+		f, ok := c.(tile.Fetcher)
+		if !ok {
+			return nil, errors.New("connection cannot fetch values")
+		}
+		return f.Handle(req.Ref, req.Layout, req.Record, req.Field), nil
+	case MFetchRequest:
+		req, err := decode[TextRequest](raw)
+		if err != nil {
+			return nil, err
+		}
+		f, ok := c.(tile.Fetcher)
+		if !ok {
+			return nil, errors.New("connection cannot fetch values")
+		}
+		return f.FetchRequest(req.Text)
 	case MExplainRequest:
 		req, err := decode[ExplainRequest](raw)
 		if err != nil {

@@ -8,6 +8,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 
+	"github.com/arunksoman/tessera/internal/engine"
 	"github.com/arunksoman/tessera/internal/store"
 	"github.com/arunksoman/tessera/tile"
 )
@@ -652,42 +653,43 @@ func TestVersionIsShown(t *testing.T) {
 	a.see("Help · tess 1.2.3")
 }
 
-// bigDB holds more than a result may, in few rows: each is about 1 MiB.
+// bigDB holds more than a result may, in few rows: each is the most a
+// cell holds before it becomes a preview.
 func bigDB(n int) *fakeDB {
 	db := newFakeDB(n)
 	for _, r := range db.rows {
-		r[1] = strings.Repeat("x", 1<<20)
+		r[1] = strings.Repeat("x", engine.PreviewBytes)
 	}
 	return db
 }
 
 func TestLargeResultStopsAtTheByteCap(t *testing.T) {
-	a := connected(t, bigDB(80), fakeProfile)
+	a := connected(t, bigDB(1300), fakeProfile)
 	a.typeText("SELECT 1")
 	a.keys("f5")
-	a.see("row 1 of 63 (truncated)", "Stopped at 63 rows to protect memory.")
+	a.see("row 1 of 1022 (truncated)", "Stopped at 1022 rows to protect memory.")
 }
 
 func TestLargeResultInATransactionRunsToItsEnd(t *testing.T) {
-	a := connected(t, bigDB(80), fakeProfile)
+	a := connected(t, bigDB(1300), fakeProfile)
 	a.typeText("BEGIN; SELECT 1")
 	a.keys("f6")
-	a.see("(truncated)", "Showing the first 63 rows. The statement still runs to its end.")
+	a.see("(truncated)", "Showing the first 1022 rows. The statement still runs to its end.")
 }
 
 func TestBrowsePagesAreBoundedInBytes(t *testing.T) {
-	db := bigDB(80)
+	db := bigDB(1300)
 	db.rows[0][1] = "name1"
 	a := connected(t, db, fakeProfile)
 	browseItems(t, a)
-	a.see("row 1 of 8+")
-	for rows := 15; rows <= 64; rows += 7 {
+	a.see("row 1 of 128+")
+	for rows := 255; rows <= 1017; rows += 127 {
 		a.keys("G")
 		a.see(" of " + strconv.Itoa(rows) + "+")
 	}
 	a.keys("G")
 	a.see("(truncated)", "Filter to see the rest.")
 	a.keys("s") // a reload starts over
-	a.see("row 1 of 8+")
+	a.see("row 1 of 128+")
 	a.gone("Filter to see the rest.")
 }

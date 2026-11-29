@@ -655,6 +655,12 @@ func firstUsableKey(rows [][]tile.Value) []string {
 	return nil
 }
 
+func (c *conn) Handle(ref tile.ObjectRef, l tile.Layout, record []tile.Value, field int) string {
+	return dialect.Handle(ref, l, record, field)
+}
+
+func (c *conn) FetchRequest(handle string) (tile.Request, error) { return dialect.Fetch(handle) }
+
 func (c *conn) BrowseRequest(ref tile.ObjectRef, l tile.Layout, q tile.BrowseQuery) (tile.Request, error) {
 	return dialect.Select(ref, l, q)
 }

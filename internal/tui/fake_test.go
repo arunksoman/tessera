@@ -178,7 +178,7 @@ func (s fakeSession) Execute(ctx context.Context, req tile.Request) (tile.Result
 	default:
 		st.fields = []tile.Field{{Name: "id", Kind: tile.KindInt}, {Name: "name", Kind: tile.KindText}}
 		start := 0
-		limit := 500
+		limit := len(s.db.rows)
 		if strings.Contains(req.Text, ">") && len(req.Args) > 0 {
 			start, _ = strconv.Atoi(string(req.Args[len(req.Args)-1].Raw))
 		}

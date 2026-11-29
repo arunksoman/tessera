@@ -1,12 +1,10 @@
 // Files from a query result already in the page, and transaction text for manual commit.
 // Pure functions, tested by scripts/results.test.mjs.
 import type { Cell, Field } from './api.ts';
+import { cellSource as text } from './cells.ts';
 
 const numeric = new Set(['int', 'decimal', 'float']);
 const jsonNumber = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/;
-
-// Bytes are base64, as in the server's CSV export.
-const text = (c: Cell) => (c === null ? '' : typeof c === 'string' ? c : c.b64);
 
 function csvField(s: string) {
 	return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;

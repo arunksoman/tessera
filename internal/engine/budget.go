@@ -11,6 +11,11 @@ const (
 	// BrowseBytes ends a browse page early, so a page of large records stays small.
 	BrowseBytes = 8 << 20
 
+	// PreviewBytes is how much of a value a front-end holds until someone asks for all of it, and
+	// ValueBytes how much it then shows or edits.
+	PreviewBytes = 64 << 10
+	ValueBytes   = 1 << 20
+
 	// cellBytes is charged for every cell, so NULLs and empty strings are not free.
 	cellBytes = 32
 	// Once a run's bytes are spent, each later statement still shows a few small rows, so a

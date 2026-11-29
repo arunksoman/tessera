@@ -131,6 +131,8 @@ jobs:
         env:
           FPS_FLOOR: "0.8"
           FPS_FLOOR_WEBKIT: "0.4"
+      - name: Large values
+        run: PLAYWRIGHT_DIR="$PWD/web/e2e" node web/spikes/large/check.mjs
       - run: docker compose up -d --wait --build
       - name: CSP
         run: PLAYWRIGHT_DIR="$PWD/web/e2e" node web/spikes/csp/check.mjs

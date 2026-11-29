@@ -81,6 +81,8 @@ Use `Cmd` in place of `Ctrl` on macOS. An empty tab shows this list.
 
 **Results.** Each statement that returns rows gets a result tab. Rows stream into the grid as they arrive, with a count and a cancel button while it runs. Statements that change rows report how many.
 
+**Large values.** A value over 64 KiB arrives as a preview, marked by a double line at the edge of its cell. In a browsed table with a primary key, *View value*, copying, and editing fetch the whole value first, up to 1 MiB; a larger one can be downloaded from the viewer. A query result has no key to fetch by, so it shows previews only: use *All rows as…* in the export menu to run the query again and save every value in full.
+
 **Large results.** A result shows at most 50,000 rows, a run at most 64 MiB, and all tabs together 256 MiB. Past that a read is cancelled on the server and the result is marked as truncated. A statement that changes data, or runs inside an open transaction, is not cancelled: it runs to its end with its remaining rows discarded, and **Cancel** still stops it. To get everything, use *All rows as…* in the export menu or [`tess query`](/guides/cli/).
 
 **Export a result** with the *Export result* button, or by right-clicking the grid, as CSV, JSON, or JSON Lines. Numbers keep every digit, and CSV neutralizes spreadsheet formulas. For a truncated result the menu also offers *All rows as CSV*, *JSON*, and *JSON Lines*, which run the statement again on a separate read-only session and stream every row to a file. The data may have changed since, and the new run does not see the tab's uncommitted changes, temporary tables, or `SET` values. Only statements that read can be exported this way.

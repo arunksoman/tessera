@@ -238,6 +238,9 @@ func (d Dialect) update(ref tile.ObjectRef, l tile.Layout, c tile.Change) (tile.
 	return tile.PlanStep{Request: tile.Request{Text: text.String(), Args: b.args}, Preview: preview.String(), ExpectRows: 1}, nil
 }
 
+// maxLiteral keeps a preview of an edit to a large value readable.
+const maxLiteral = 2000
+
 // literal renders a value for reading only. It is never sent to a server.
 func literal(v tile.Value) string {
 	switch v.Kind {
@@ -246,5 +249,9 @@ func literal(v tile.Value) string {
 	case tile.KindBytes:
 		return "<" + strconv.Itoa(len(v.Raw)) + " bytes>"
 	}
-	return "'" + strings.ReplaceAll(string(v.Raw), "'", "''") + "'"
+	s, rest := string(v.Raw), ""
+	if len(s) > maxLiteral {
+		s, rest = strings.ToValidUTF8(s[:maxLiteral], ""), "… ("+strconv.Itoa(len(s))+" bytes)"
+	}
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'" + rest
 }

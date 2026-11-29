@@ -291,6 +291,9 @@ type Session interface {
 type Request struct {
 	Text string  `json:"text"`
 	Args []Value `json:"args,omitempty"`
+	// Preview, if set, asks for large values to be shortened. A tile may ignore it, and the
+	// host then shortens them; a tile that honours it can avoid reading them at all.
+	Preview *Preview `json:"preview,omitempty"`
 }
 
 // Shape says how a result is best shown. Every shape still arrives as Fields and Batches, so
@@ -362,9 +365,15 @@ const (
 )
 
 // Value is canonical bytes, so the common path needs no decode and no re-encode.
+//
+// Streams hold millions of these, so the fields are ordered to fit 32 bytes; see TestValueSize.
 type Value struct {
 	Kind ValueKind `json:"kind"`
-	Raw  []byte    `json:"raw,omitempty"`
+	// Truncated marks a preview: Raw is the start of a value of FullSize bytes, where 0 means
+	// unknown. Only a Request with a Preview returns any, and Fetcher reads the rest.
+	Truncated bool   `json:"truncated,omitempty"`
+	FullSize  uint32 `json:"full_size,omitempty"` // at most 4 GiB, past what databases store
+	Raw       []byte `json:"raw,omitempty"`
 }
 
 // Text returns a Value holding s.
@@ -547,6 +556,16 @@ type PlanStep struct {
 	// ExpectRows is how many records the step must change. Negative means it is not checked,
 	// as for a structure change, whose count some stores report and others do not.
 	ExpectRows int64 `json:"expect_rows"`
+}
+
+// Fetcher is an optional Conn facet that reads a whole value after a preview of it.
+type Fetcher interface {
+	// Handle names one field of a record of ref, as browsed, for FetchRequest. It does no I/O,
+	// and returns "" when the value cannot be read again, as without a key.
+	Handle(ref ObjectRef, l Layout, record []Value, field int) string
+	// FetchRequest builds the request that returns the value as one record with one field. A
+	// handle may come back from a browser, so the tile must not trust what it holds.
+	FetchRequest(handle string) (Request, error)
 }
 
 // Loader is an optional Conn facet for adding records in bulk and writing them out as text.

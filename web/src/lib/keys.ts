@@ -1,6 +1,7 @@
 // Keys, foreign-key jumps, and copy formats for the grid. Pure functions, tested by
 // scripts/keys.test.mjs.
 import type { Cell, Field, Filter, ForeignKey, Keys, Ref } from './api.ts';
+import { cellSource } from './cells.ts';
 
 export type Mark = { pk: boolean; fk: ForeignKey | null };
 
@@ -42,7 +43,7 @@ export function withLayoutTypes(fields: Field[], layout: Field[]): Field[] {
 	return fields.map((f) => (declared.has(f.name) ? { ...f, type: declared.get(f.name) } : f));
 }
 
-const flat = (c: Cell) => (c === null ? '' : typeof c === 'string' ? c : `\\x${c.b64}`).replace(/[\t\r\n]+/g, ' ');
+const flat = (c: Cell) => (typeof c === 'object' && c !== null && 'b64' in c ? `\\x${c.b64}` : cellSource(c)).replace(/[\t\r\n]+/g, ' ');
 
 /** One row as tab-separated text, for pasting into a spreadsheet. NULL is empty. */
 export function rowTSV(row: Cell[]): string {
