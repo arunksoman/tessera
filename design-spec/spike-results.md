@@ -65,6 +65,16 @@ The prototype holds 821 DOM nodes for 1M rows by 20 columns, and reaches the fir
 
 No blank frames were seen. Drag and jumps replace every cell on every frame, so they are the worst case.
 
+The app's own grid on a GitHub runner (4 cores, no GPU), 50,000 rows by 20 columns, headless, 30 November 2026, from `web/e2e/fps.mjs`:
+
+| Pattern | Chromium 151 | Firefox 153 | WebKit 26.5 |
+|---|---|---|---|
+| Wheel | 60 FPS | 60 FPS | 34 FPS |
+| Scrollbar drag | 58 FPS | 31 FPS | 22 FPS |
+| Random jumps | 58 FPS | 29 FPS | 24 FPS |
+
+Reusing row elements instead of creating them about doubled drag and jumps in Firefox on one machine, and left the wheel unchanged. It was not adopted, because it puts rows out of order in the DOM, which screen readers follow.
+
 **Not concluded.** Headless runs may have no GPU rasterization, so these numbers do not settle the 55 FPS target. A visible-window run could not be done from an agent session, because a browser window behind the editor stops receiving animation frames. Run it with the browser in front:
 
 ```sh

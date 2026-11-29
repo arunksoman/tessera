@@ -221,7 +221,11 @@ for (const browserName of (process.env.BROWSERS ?? 'chromium,firefox,webkit').sp
     const page = await (await browser.newContext({ acceptDownloads: true })).newPage();
     const problems = [];
     const steps = [];
-    page.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
+    page.on('pageerror', (e) => {
+      // WebKit's notice that a size change waits for the next frame, which the grid's height does.
+      if (/^ResizeObserver loop/.test(e.message)) return;
+      problems.push(`page error: ${e.message}`);
+    });
     const step = async (what, f) => {
       if (problems.length) return; // later steps depend on earlier ones
       try {

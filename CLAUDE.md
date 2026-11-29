@@ -58,6 +58,8 @@ scripts/check-deps.sh                             # direct dependencies against 
 
 The docs build with `cd docs && npm ci --ignore-scripts && npm run build`. The docs workflow publishes them on each `v*` tag and on demand (`gh workflow run docs.yml`). Keep them in step with features: a user-visible change updates its page. Screenshots come in light and dark pairs from `docs/scripts/screenshots.mjs` (web, needs `make` and the compose databases) and `docs/scripts/tui-screenshots.sh` (TUI, VHS in Docker). The tutorial plugin in `docs/examples/tess-kv` is its own module and is tested in the docs workflow.
 
+Check accessibility in both themes with `node web/e2e/axe.mjs`, and the app's grid frame rate with `node web/e2e/fps.mjs` (`HEADED=1` on real hardware). Both need `make` and `npm ci --ignore-scripts` in `web/e2e`. `cd web && npm run budget` checks the bundle size. CI runs these and the checks below.
+
 Check grid themes with `PLAYWRIGHT_DIR=<dir> node web/spikes/grid/theme.mjs`.
 
 Check the built app under the real CSP in three browsers with `PLAYWRIGHT_DIR=<dir> node web/spikes/csp/check.mjs`. It needs `make` and the compose PostgreSQL. `cd web && npm run lint` bans `{@html}` and DOM HTML sinks.
