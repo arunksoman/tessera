@@ -71,6 +71,7 @@ sequenceDiagram
 - **Streaming.** Results flow as `Schema`, `Batch`, `Done` frames pulled one at a time. Nothing collects a whole result.
 - **Lossless values.** Values stay canonical bytes; integers and decimals never pass through a float.
 - **Cancel stops the server.** PostgreSQL uses a server cancel; MySQL uses `KILL QUERY` on a second connection.
+- **A full grid never undoes work.** Past the display limit, the engine cancels reads outside a transaction; anything else runs to its end with its rows discarded.
 - **Connection settings are built field by field** from form values, never from user-supplied connection strings, and TLS verifies by default.
 - **The engine never matches statement verbs.** Transaction state and schema changes come from each tile's `Classification`, so non-SQL languages work.
 - **Sessions reset on close,** so state cannot leak through a pool.

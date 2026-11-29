@@ -69,7 +69,7 @@ Three panes: an object tree, a SQL editor, and a result grid. Browse a table fro
 
 In the grid: `Enter` edits, `v` shows a whole value, `s` sorts, `f` filters, `c` clears filters, and `u` undoes an edit. `NO_COLOR` is respected. `Ctrl+Enter` needs a terminal that can report it, so `F5` always works.
 
-Results in the grid stop at 50,000 rows or 64 MiB, then the query is cancelled and the grid says it was truncated. In an open PostgreSQL transaction that cancel aborts the transaction. Use `tess query` to stream larger results.
+Results in the grid stop at 50,000 rows each or 64 MiB per run. A read is then cancelled and the grid says it was truncated. A statement that changes data, or runs inside an open transaction, runs to its end with its remaining rows discarded, unless you cancel it. Use `tess query` to stream larger results.
 
 ### Web server
 

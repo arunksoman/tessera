@@ -18,16 +18,13 @@ import (
 )
 
 const (
-	// Results stop here, like the TUI grid, then the statement is cancelled.
-	defaultMaxRows  = 50_000
-	defaultMaxBytes = 64 << 20
-	browseLimit     = 200
-	browseMax       = 1000
-	treePage        = 500
-	connectTimeout  = 15 * time.Second
-	consoleIdle     = 30 * time.Minute
-	planTTL         = 30 * time.Minute
-	maxBody         = 4 << 20
+	browseLimit    = 200
+	browseMax      = 1000
+	treePage       = 500
+	connectTimeout = 15 * time.Second
+	consoleIdle    = 30 * time.Minute
+	planTTL        = 30 * time.Minute
+	maxBody        = 4 << 20
 )
 
 // api holds the state behind /api: shared connections, one console per editor tab, and
@@ -41,6 +38,7 @@ type api struct {
 	mu         sync.Mutex
 	consoles   map[string]*console
 	plans      map[string]*pendingPlan
+	exports    map[string]*pendingExport
 }
 
 type console struct {
@@ -59,7 +57,7 @@ type pendingPlan struct {
 }
 
 func newAPI(e *engine.Engine) *api {
-	return &api{e: e, mgr: engine.NewManager(e, 16, 10*time.Minute), consoles: map[string]*console{}, plans: map[string]*pendingPlan{}}
+	return &api{e: e, mgr: engine.NewManager(e, 16, 10*time.Minute), consoles: map[string]*console{}, plans: map[string]*pendingPlan{}, exports: map[string]*pendingExport{}}
 }
 
 func (s *Server) routes(mux *http.ServeMux) {
@@ -80,6 +78,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/conns/{name}/structure/plan", s.planStructure)
 	mux.HandleFunc("POST /api/conns/{name}/script", s.createScript)
 	mux.HandleFunc("GET /api/conns/{name}/export", s.export)
+	mux.HandleFunc("POST /api/conns/{name}/export", s.prepareExport)
+	mux.HandleFunc("GET /api/conns/{name}/export/{id}", s.exportStatement)
 	mux.HandleFunc("POST /api/conns/{name}/import", s.importRecords)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "", "no such API")
@@ -114,6 +114,11 @@ func (a *api) sweep(now time.Time) {
 	for id, p := range a.plans {
 		if now.Sub(p.created) > planTTL {
 			delete(a.plans, id)
+		}
+	}
+	for id, p := range a.exports {
+		if now.Sub(p.created) > planTTL {
+			delete(a.exports, id)
 		}
 	}
 	a.mu.Unlock()
@@ -161,7 +166,7 @@ func badf(format string, args ...any) error { return badRequest{fmt.Errorf(forma
 func fail(w http.ResponseWriter, err error) {
 	var bad badRequest
 	switch {
-	case errors.As(err, &bad):
+	case errors.As(err, &bad), errors.Is(err, engine.ErrNotRead):
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 	case errors.Is(err, errNoProfile):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
@@ -671,8 +676,17 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 	if out.Layout.Key == nil {
 		out.Layout.Key = []string{}
 	}
+	// shortcut: a cursor-paged store's page cannot end early, because the cursor for the rest
+	// comes only with Done; when such a tile exists, ask it for fewer records instead.
+	budget, cut := engine.NewBudget(q.Limit, engine.BrowseBytes), false
 	err = conn.Browse(r.Context(), ref, l, q, func(f tile.Frame) error {
 		switch {
+		case f.Batch != nil && l.Paging != tile.PagingCursor:
+			keep, full := budget.Take(0, f.Batch)
+			out.Rows = append(out.Rows, encodeRows(&keep)...)
+			if cut = full; cut {
+				return engine.ErrStop
+			}
 		case f.Schema != nil:
 			out.Fields = encodeFields(f.Schema.Fields)
 		case f.Batch != nil:
@@ -690,7 +704,7 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	out.More = engine.MorePages(l, len(out.Rows), q.Limit, out.Cursor)
+	out.More = cut || engine.MorePages(l, len(out.Rows), q.Limit, out.Cursor)
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -750,6 +764,8 @@ type execEventJSON struct {
 	Code        string      `json:"code,omitempty"`
 	InTx        bool        `json:"inTx,omitempty"`
 	DDL         bool        `json:"ddl,omitempty"`
+	// Finishing marks a truncated statement that runs to its end with its rows discarded.
+	Finishing bool `json:"finishing,omitempty"`
 }
 
 var riskNames = map[tile.Risk]string{tile.RiskNone: "none", tile.RiskWrite: "write", tile.RiskDestructive: "destructive"}
@@ -763,6 +779,8 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 		Tab     string   `json:"tab"`
 		SQL     string   `json:"sql"`
 		Confirm []string `json:"confirm"`
+		// Budget, if set, is the bytes the browser still has room for across its tabs.
+		Budget int `json:"budget"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -810,35 +828,27 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 		}
 		return rc.Flush()
 	}
-	rows, size, at := 0, 0, -1
+	maxBytes := engine.ResultBytes
+	if in.Budget > 0 {
+		maxBytes = min(maxBytes, in.Budget)
+	}
+	budget, at := engine.NewBudget(s.maxRows, maxBytes), -1
 	confirm := func(p engine.Prompt) bool { return slices.Contains(in.Confirm, p.Statement) }
-	err = c.k.Run(r.Context(), in.SQL, engine.RunOptions{Confirm: confirm}, func(stmt int, f tile.Frame) error {
-		if stmt != at {
-			at, rows, size = stmt, 0, 0
-		}
+	err = c.k.Run(r.Context(), in.SQL, engine.RunOptions{Confirm: confirm, OnStop: func(stmt int, finishing bool) {
+		send(execEventJSON{T: "truncated", Stmt: stmt, Affected: int64(budget.Rows()), Finishing: finishing})
+	}}, func(stmt int, f tile.Frame) error {
+		at = stmt
 		switch {
 		case f.Schema != nil:
 			return send(execEventJSON{T: "schema", Stmt: stmt, Fields: encodeFields(f.Schema.Fields)})
 		case f.Batch != nil:
-			b := *f.Batch
-			if left := s.maxRows - rows; b.Rows > left {
-				width := 0
-				if b.Rows > 0 {
-					width = len(b.Cells) / b.Rows
-				}
-				b.Rows, b.Cells = left, b.Cells[:left*width]
-			}
-			for _, v := range b.Cells {
-				size += len(v.Raw)
-			}
-			rows += b.Rows
+			b, cut := budget.Take(stmt, f.Batch)
 			if b.Rows > 0 {
 				if err := send(execEventJSON{T: "rows", Stmt: stmt, Rows: encodeRows(&b)}); err != nil {
 					return err
 				}
 			}
-			if rows >= s.maxRows || size >= defaultMaxBytes || b.Rows < f.Batch.Rows {
-				send(execEventJSON{T: "truncated", Stmt: stmt, Affected: int64(rows)})
+			if cut {
 				return engine.ErrStop
 			}
 		case f.Done != nil:

@@ -39,7 +39,7 @@ tess tui app      # open a saved profile
 
 `Ctrl+Enter` needs a terminal that can report it, so `F5` always works. Statements that need confirmation show a prompt before anything runs; see [Safety](/guides/safety/).
 
-The grid holds at most 50,000 rows or 64 MiB per result. Past that the statement is cancelled and the grid says it was truncated. In an open PostgreSQL transaction, that cancel aborts the transaction. Use [`tess query`](/guides/cli/) to stream results of any size.
+The grid holds at most 50,000 rows per result and 64 MiB per run, and all tabs together hold 256 MiB. Past that a read is cancelled and the grid says it was truncated. A statement that changes data, or runs inside an open transaction, is not cancelled: it runs to its end with its remaining rows discarded, unless you press `Esc`. Browsing stops loading at the same limits; filter to see the rest. Use [`tess query`](/guides/cli/) to stream results of any size.
 
 ## Browsing and editing
 

@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -267,8 +268,7 @@ func attachment(name string) string {
 // it in the background with its own progress, and reads only, on a read-only session. A
 // cross-site request never carries the SameSite=Strict cookie; Sec-Fetch-Site is checked too.
 func (s *Server) export(w http.ResponseWriter, r *http.Request) {
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
-		writeError(w, http.StatusForbidden, "forbidden", "cross-site export refused")
+	if crossSite(w, r) {
 		return
 	}
 	q := r.URL.Query()
@@ -278,8 +278,7 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	format := q.Get("format")
-	typ, ok := exportTypes[format]
-	if !ok {
+	if _, ok := exportTypes[format]; !ok {
 		fail(w, badf("format must be csv, json, jsonl, or sql"))
 		return
 	}
@@ -294,10 +293,99 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := ref.ref()
+	download(w, format, ref[len(ref)-1].Name, q.Get("neutralize") != "0",
+		func(fields []string, rows [][]tile.Value) (string, error) {
+			return conn.InsertScript(target, fields, rows)
+		},
+		func(sink func(tile.Frame) error) error { return conn.Export(r.Context(), target, sink) })
+}
+
+// crossSite refuses a download started by another site.
+func crossSite(w http.ResponseWriter, r *http.Request) bool {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+		writeError(w, http.StatusForbidden, "forbidden", "cross-site export refused")
+		return true
+	}
+	return false
+}
+
+// pendingExport is a statement to run again as a download. Its text waits here rather than
+// in the download's URL, which is logged and has a length limit.
+type pendingExport struct {
+	session, profile   string
+	stmt, format, name string
+	created            time.Time
+}
+
+// prepareExport checks that a statement only reads, and returns the id of a one-time download.
+func (s *Server) prepareExport(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		SQL    string `json:"sql"`
+		Stmt   int    `json:"stmt"`
+		Format string `json:"format"`
+		Name   string `json:"name"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if _, ok := exportTypes[in.Format]; !ok || in.Format == "sql" {
+		fail(w, badf("format must be csv, json, or jsonl"))
+		return
+	}
+	conn, release, err := s.api.acquire(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	defer release()
+	stmt, err := conn.ReadStatement(in.SQL, in.Stmt)
+	if errors.Is(err, engine.ErrNotRead) {
+		fail(w, err)
+		return
+	}
+	if err != nil {
+		fail(w, badRequest{err})
+		return
+	}
+	id := randomString()
+	s.api.mu.Lock()
+	s.api.exports[id] = &pendingExport{sessionOf(r), r.PathValue("name"), stmt, in.Format, cmp.Or(in.Name, "result"), time.Now()}
+	s.api.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]string{"id": id})
+}
+
+func (s *Server) exportStatement(w http.ResponseWriter, r *http.Request) {
+	if crossSite(w, r) {
+		return
+	}
+	a, id := s.api, r.PathValue("id")
+	a.mu.Lock()
+	p, ok := a.exports[id]
+	if ok = ok && p.session == sessionOf(r) && p.profile == r.PathValue("name"); ok {
+		delete(a.exports, id)
+	}
+	a.mu.Unlock()
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "this export is gone; start it again")
+		return
+	}
+	conn, release, err := a.acquire(r)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	defer release()
+	download(w, p.format, p.name, true, nil,
+		func(sink func(tile.Frame) error) error { return conn.ExportStatement(r.Context(), p.stmt, sink) })
+}
+
+// download streams what run yields as a file in a format from exportTypes.
+func download(w http.ResponseWriter, format, name string, neutralize bool, script ioformat.Script, run func(func(tile.Frame) error) error) {
+	typ := exportTypes[format]
 	lw := &lazyWriter{w: w, start: func() {
 		h := w.Header()
 		h.Set("Content-Type", typ.mime)
-		h.Set("Content-Disposition", attachment(ref[len(ref)-1].Name+"."+typ.ext))
+		h.Set("Content-Disposition", attachment(name+"."+typ.ext))
 		h.Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
 	}}
@@ -305,18 +393,16 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	var out ioformat.Writer
 	switch format {
 	case "csv":
-		out = ioformat.NewCSV(bw, q.Get("neutralize") != "0")
+		out = ioformat.NewCSV(bw, neutralize)
 	case "json":
 		out = ioformat.NewJSON(bw)
 	case "jsonl":
 		out = ioformat.NewJSONL(bw)
 	case "sql":
-		out = ioformat.NewSQL(bw, func(fields []string, rows [][]tile.Value) (string, error) {
-			return conn.InsertScript(target, fields, rows)
-		}, sqlExportRows)
+		out = ioformat.NewSQL(bw, script, sqlExportRows)
 	}
 	width := 0
-	err = conn.Export(r.Context(), target, func(f tile.Frame) error {
+	err := run(func(f tile.Frame) error {
 		switch {
 		case f.Schema != nil:
 			width = len(f.Schema.Fields)

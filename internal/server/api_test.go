@@ -64,6 +64,7 @@ type execEvent struct {
 	HasAffected bool       `json:"hasAffected"`
 	Error       string     `json:"error"`
 	InTx        bool       `json:"inTx"`
+	Finishing   bool       `json:"finishing"`
 	DDL         bool       `json:"ddl"`
 }
 
@@ -71,9 +72,13 @@ type fieldOut struct{ Name, Kind string }
 
 func (f *fixture) exec(profile, tab, sql string, confirm ...string) (int, []execEvent, map[string]any) {
 	f.t.Helper()
+	return f.execWith(profile, map[string]any{"tab": tab, "sql": sql, "confirm": confirm})
+}
+
+func (f *fixture) execWith(profile string, body map[string]any) (int, []execEvent, map[string]any) {
+	f.t.Helper()
 	w := httptest.NewRecorder()
-	f.s.Handler().ServeHTTP(w, f.request(context.Background(), "POST", "/api/conns/"+profile+"/exec",
-		map[string]any{"tab": tab, "sql": sql, "confirm": confirm}))
+	f.s.Handler().ServeHTTP(w, f.request(context.Background(), "POST", "/api/conns/"+profile+"/exec", body))
 	if w.Code != http.StatusOK {
 		var e map[string]any
 		json.Unmarshal(w.Body.Bytes(), &e)

@@ -108,8 +108,10 @@ Design section 3. Built before the contract is frozen, so plugins built now may 
 - [x] Sessions pinned to one connection, with state reset on close
 - [x] Long-lived sessions for console tabs, with explicit transactions
 - [x] Executor with `context` cancel and timeouts
-- [ ] Encrypted result spool: size cap, random page reads, delete on close, sweep at startup
-- [ ] Drain into the spool, then cancel at the cap and report truncation
+- [ ] Encrypted result spool (deferred until random access to larger results is needed): size cap, random page reads, delete on close, sweep at startup
+- [x] Bound what front-ends hold with `engine.Budget`: rows per statement, bytes per run with a cost per cell, browse pages, and all tabs together
+- [x] At the cap, cancel reads outside a transaction; drain and discard for writes and open transactions; a user's cancel always stops the server
+- [ ] Drain into the spool up to its cap, then apply the same rule
 - [ ] Binary page format in `internal/wire`, with fuzz tests
 - [x] Metadata cache with lazy loading, TTL, and invalidation on DDL
 - [x] History with redaction and a pruning function
@@ -225,6 +227,7 @@ The grid prototype already follows light and dark themes, tested by `web/spikes/
 - [ ] Engine-driven autocomplete and query history in the editor
 - [x] SQL tab: auto and manual commit with commit and rollback, format SQL, run the statement at the cursor, and a keyboard shortcut list
 - [x] Export a query result shown in the SQL tab as CSV, JSON, or JSON Lines
+- [x] Export every row of a truncated result by running its statement again, read-only
 - [x] Virtualized grid with keyboard navigation, from the Phase 0 prototype
 - [ ] Grid decoding in a Web Worker
 - [x] Browse: pagination, sort, filter

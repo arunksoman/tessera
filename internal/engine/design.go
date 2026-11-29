@@ -111,7 +111,7 @@ func (c *Conn) Load(ctx context.Context, ref tile.ObjectRef, fields []string, ne
 		if req.Text == "" || sess == nil {
 			return nil
 		}
-		_, _, err := execute(ctx, sess, req, func(int, tile.Frame) error { return nil }, 0)
+		_, _, err := execute(ctx, sess, req, func(int, tile.Frame) error { return nil }, 0, nil)
 		return err
 	}
 	flush := func() error {
@@ -140,7 +140,7 @@ func (c *Conn) Load(ctx context.Context, ref tile.ObjectRef, fields []string, ne
 		}
 		for i, st := range p.Steps {
 			start := time.Now()
-			n, affected, err := execute(ctx, sess, st.Request, func(int, tile.Frame) error { return nil }, 0)
+			n, affected, err := execute(ctx, sess, st.Request, func(int, tile.Frame) error { return nil }, 0, nil)
 			if err == nil && st.ExpectRows >= 0 && affected != st.ExpectRows {
 				err = fmt.Errorf("%w: a batch added %d records, want %d", ErrConflict, affected, st.ExpectRows)
 			}
@@ -197,6 +197,42 @@ func (c *Conn) Load(ctx context.Context, ref tile.ObjectRef, fields []string, ne
 		return fail(err)
 	}
 	return total, nil
+}
+
+// ReadStatement returns one statement of a script, for ExportStatement. It must only read,
+// because an export runs it again.
+func (c *Conn) ReadStatement(text string, index int) (string, error) {
+	lang := c.conn.Language()
+	spans := lang.Split(text)
+	if index < 0 || index >= len(spans) {
+		return "", fmt.Errorf("the script has no statement %d", index+1)
+	}
+	stmt := text[spans[index].Start:spans[index].End]
+	if class := lang.Classify(stmt); !class.ReadOnly || class.Risk != tile.RiskNone {
+		return "", fmt.Errorf("%w: %s", ErrNotRead, class.Reason)
+	}
+	return stmt, nil
+}
+
+// ExportStatement runs one reading statement again on its own read-only session and streams
+// every row, so it sees neither an editor's open transaction nor its temporary objects.
+func (c *Conn) ExportStatement(ctx context.Context, stmt string, sink func(tile.Frame) error) error {
+	stmt, err := c.ReadStatement(stmt, 0)
+	if err != nil {
+		return err
+	}
+	start := time.Now()
+	lang := c.conn.Language()
+	sess, err := c.conn.Session(ctx, tile.SessionOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+	rows, affected, err := execute(ctx, sess, tile.Request{Text: stmt}, func(_ int, f tile.Frame) error { return sink(f) }, 0, nil)
+	if recErr := c.record(lang.Redact(stmt), lang.Classify(stmt), start, rows, affected, err); recErr != nil && err == nil {
+		err = fmt.Errorf("recording statement: %w", recErr)
+	}
+	return err
 }
 
 // Export streams every record of an object on read-only sessions: one Schema frame, then

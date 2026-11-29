@@ -87,7 +87,8 @@ export type ExecEvent =
 	| { t: 'schema'; stmt: number; fields: Field[] }
 	| { t: 'rows'; stmt: number; rows: Cell[][] }
 	| { t: 'done'; stmt: number; affected?: number; hasAffected?: boolean; tag?: string }
-	| { t: 'truncated'; stmt: number; affected?: number }
+	/** finishing: the statement still runs to its end, with its remaining rows discarded. */
+	| { t: 'truncated'; stmt: number; affected?: number; finishing?: boolean }
 	| { t: 'error'; stmt: number; error: string }
 	| { t: 'end'; inTx?: boolean; ddl?: boolean };
 
@@ -223,6 +224,11 @@ export const api = {
 		if (!neutralize) q.set('neutralize', '0');
 		return `${conn(profile)}/export?${q}`;
 	},
+	/** A one-time download link that runs a statement again and streams every row. It must only read. */
+	async statementExportURL(profile: string, sql: string, stmt: number, format: ExportFormat, name: string): Promise<string> {
+		const { id } = await call<{ id: string }>('POST', `${conn(profile)}/export`, { sql, stmt, format, name });
+		return `${conn(profile)}/export/${id}`;
+	},
 	/** Uploads a file as it is; the server streams it into the table in one transaction where it can. */
 	importFile(
 		profile: string,
@@ -252,13 +258,14 @@ export const api = {
 		tab: string,
 		sql: string,
 		confirm: string[],
+		budget: number,
 		onEvent: (e: ExecEvent) => void,
 		signal: AbortSignal
 	): Promise<void> {
 		const res = await fetch(`${conn(profile)}/exec`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ tab, sql, confirm }),
+			body: JSON.stringify({ tab, sql, confirm, budget }),
 			signal,
 			credentials: 'same-origin'
 		});

@@ -21,13 +21,15 @@ var (
 	ErrReadOnly     = errors.New("this connection is read-only")
 	ErrNeedsConfirm = errors.New("this statement needs confirmation")
 	ErrDeclined     = errors.New("declined")
-	// ErrStop is returned by a Sink to end the current statement early. It is not a failure:
-	// the server's work stops, and the script continues with the next statement.
+	// ErrStop is returned by a Sink that wants no more of the current statement's rows. It is
+	// not a failure, and the script continues with the next statement. The server's work stops
+	// only where that is harmless; see RunOptions.OnStop.
 	ErrStop         = errors.New("stop reading")
 	ErrSessionLost  = errors.New("the connection was lost and the open transaction rolled back")
 	ErrConflict     = errors.New("conflict")
 	ErrPlanChanged  = errors.New("the plan changed after it was previewed")
 	ErrUnsupported  = errors.New("not supported by this connection")
+	ErrNotRead      = errors.New("only a statement that reads can run again for an export")
 	ErrTooManyConns = errors.New("too many open connections")
 )
 
@@ -164,6 +166,11 @@ type Confirm func(Prompt) bool
 
 type RunOptions struct {
 	Confirm Confirm
+	// OnStop, if set, hears about a Sink's ErrStop. With finishing false the statement is
+	// cancelled. With finishing true it runs to its end while its rows are discarded, because
+	// cancelling it could undo a write or abort the open transaction; the sink still gets
+	// Done. Cancelling the context stops it either way.
+	OnStop func(stmt int, finishing bool)
 }
 
 // Sink receives each statement's frames. Raw bytes are valid only during the call.
@@ -180,8 +187,9 @@ func (c *Conn) Run(ctx context.Context, text string, opt RunOptions, sink Sink) 
 	if err != nil {
 		return err
 	}
-	defer sess.Close()
-	return c.runAll(ctx, sess, stmts, classes, sink, func(string, tile.Classification) {})
+	k := &Console{c: c, sess: sess}
+	defer k.Close()
+	return k.runAll(ctx, stmts, classes, opt, sink)
 }
 
 // Prompts lists the statements in a script that need confirmation, without running any.
@@ -207,11 +215,18 @@ func (c *Conn) prepare(text string, confirm Confirm) ([]string, []tile.Classific
 	return stmts, classes, nil
 }
 
-func (c *Conn) runAll(ctx context.Context, sess tile.Session, stmts []string, classes []tile.Classification, sink Sink, ran func(string, tile.Classification)) error {
-	lang := c.conn.Language()
+func (k *Console) runAll(ctx context.Context, stmts []string, classes []tile.Classification, opt RunOptions, sink Sink) error {
+	c, lang := k.c, k.c.conn.Language()
 	for i, stmt := range stmts {
 		start := time.Now()
-		rows, affected, err := runOne(ctx, sess, stmt, i, sink)
+		onStop := func() bool {
+			finish := !classes[i].ReadOnly || k.InTx()
+			if opt.OnStop != nil {
+				opt.OnStop(i, finish)
+			}
+			return finish
+		}
+		rows, affected, err := execute(ctx, k.sess, tile.Request{Text: stmt}, sink, i, onStop)
 		if errors.Is(err, ErrStop) {
 			err = nil
 		}
@@ -221,7 +236,7 @@ func (c *Conn) runAll(ctx context.Context, sess tile.Session, stmts []string, cl
 		if err != nil {
 			return err
 		}
-		ran(stmt, classes[i])
+		k.track(classes[i])
 		if classes[i].Schema && c.meta != nil {
 			c.meta.Invalidate()
 		}
@@ -246,16 +261,15 @@ func (c *Conn) gate(stmt string, class tile.Classification, confirm Confirm) err
 	return nil
 }
 
-func runOne(ctx context.Context, sess tile.Session, stmt string, index int, sink Sink) (rows, affected int64, err error) {
-	return execute(ctx, sess, tile.Request{Text: stmt}, sink, index)
-}
-
-func execute(ctx context.Context, sess tile.Session, req tile.Request, sink Sink, index int) (rows, affected int64, err error) {
+// execute runs one request. When the sink returns ErrStop, onStop says whether to discard the
+// remaining rows instead of stopping the server; a nil onStop never does.
+func execute(ctx context.Context, sess tile.Session, req tile.Request, sink Sink, index int, onStop func() bool) (rows, affected int64, err error) {
 	st, err := sess.Execute(ctx, req)
 	if err != nil {
 		return 0, 0, err
 	}
 	defer st.Close()
+	discarding := false
 	for {
 		f, err := st.Next(ctx)
 		if errors.Is(err, io.EOF) {
@@ -270,7 +284,15 @@ func execute(ctx context.Context, sess tile.Session, req tile.Request, sink Sink
 		if f.Done != nil && f.Done.HasAffected {
 			affected = f.Done.RowsAffected
 		}
-		if err := sink(index, f); err != nil {
+		if discarding && f.Done == nil {
+			continue
+		}
+		err = sink(index, f)
+		if errors.Is(err, ErrStop) && f.Done == nil && onStop != nil && onStop() {
+			discarding = true
+			continue
+		}
+		if err != nil {
 			return rows, affected, err
 		}
 	}

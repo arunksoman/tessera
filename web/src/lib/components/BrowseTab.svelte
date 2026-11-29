@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { api, ApiError, cellText, type Cell, type Change, type Field, type Filter, type Keys, type Layout, type Plan } from '#lib/api.ts';
 	import { columnMarks, followFilters, withLayoutTypes } from '#lib/keys.ts';
+	import { cost, hold, RESULT_ROWS, room } from '#lib/memory.ts';
 	import type { MenuItem } from '#lib/menu.ts';
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { app, type Tab } from '#lib/state.svelte.ts';
 	import Confirm from './Confirm.svelte';
 	import Grid from './Grid.svelte';
@@ -41,6 +42,13 @@
 	let applying = $state(false);
 	let applyError = $state('');
 	let request = 0;
+	// Set when loading stopped to protect memory, with more rows in the table.
+	let full = $state(false);
+	let held = 0;
+	onDestroy(() => {
+		request++; // a page still on its way must not count again
+		hold(tab.id, 0);
+	});
 	// The server's token for the next page, for stores that page by cursor rather than by key.
 	let cursor: string | undefined;
 
@@ -74,10 +82,14 @@
 			if (!more) {
 				fields = res.fields ?? res.layout.fields;
 				rows.length = 0;
+				held = 0;
 			}
 			for (const r of res.rows) rows.push(r);
 			cursor = res.cursor;
-			done = !res.more;
+			held += cost(res.rows);
+			hold(tab.id, held);
+			full = res.more && (rows.length >= RESULT_ROWS || held >= room(tab.id));
+			done = !res.more || full;
 			version++;
 		} catch (e) {
 			if (id === request) error = (e as Error).message;
@@ -310,6 +322,12 @@
 		</div>
 	{/if}
 
+	{#if full}
+		<div class="note" role="status">
+			Stopped at {loaded.toLocaleString()} rows to protect memory. Filter to see the rest, or close other tabs and reload.
+		</div>
+	{/if}
+
 	<div class="grid-wrap">
 		{#if error}
 			<div class="pad"><div class="error-box" role="alert">{error}</div></div>
@@ -336,7 +354,7 @@
 	</div>
 
 	<div class="status">
-		<span>{loaded.toLocaleString()}{done ? '' : '+'} rows loaded</span>
+		<span>{loaded.toLocaleString()}{done && !full ? '' : '+'} rows loaded</span>
 		{#if layout && layout.estimate >= 0}<span class="muted">about {layout.estimate.toLocaleString()} in table</span>{/if}
 		{#if loading}<span class="muted">loading…</span>{/if}
 		<span class="spacer"></span>
