@@ -92,8 +92,8 @@ try {
     await page.getByRole('dialog').waitFor({ state: 'detached' });
 
     await page.getByTitle('Open a SQL tab on sakila', { exact: true }).click();
-    await tree.getByRole('treeitem', { name: 'Expand public' }).getByRole('button', { name: 'Expand' }).click();
-    const film = tree.getByRole('treeitem', { name: 'film', exact: true });
+    await tree.getByRole('button', { name: 'Expand public' }).click();
+    const film = tree.locator('button.label', { hasText: /^\W*film$/ });
     await sql(
       'SELECT c.name AS category, count(*) AS films, round(avg(f.rental_rate), 2) AS avg_rate\n' +
         'FROM film f\nJOIN film_category fc USING (film_id)\nJOIN category c USING (category_id)\n' +
@@ -104,7 +104,7 @@ try {
     await page.locator('.results [role="gridcell"]').first().waitFor();
     await shot('web-sql');
 
-    await film.getByRole('button', { name: 'film' }).click();
+    await film.click();
     const cells = page.locator('.browse [role="gridcell"]');
     await cells.first().waitFor();
     await shot('web-browse');
@@ -121,7 +121,7 @@ try {
     await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
     await page.getByRole('button', { name: 'Discard' }).click();
 
-    await film.getByRole('button', { name: 'film' }).click({ button: 'right' });
+    await film.click({ button: 'right' });
     await page.getByRole('menu').waitFor();
     await shot('web-context-menu');
     await page.getByRole('menuitem', { name: /^Structure/ }).click();

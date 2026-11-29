@@ -196,7 +196,7 @@ textarea {
 /* Risk and state badges, which reuse the production and staging colours. */
 .badge.production {
 	background: var(--danger);
-	color: #fff;
+	color: var(--on-accent);
 }
 .badge.staging {
 	background: var(--warning);

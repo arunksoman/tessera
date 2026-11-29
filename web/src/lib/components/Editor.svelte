@@ -120,6 +120,7 @@
 					highlightSelectionMatches(),
 					syntaxHighlighting(highlight),
 					sql({ dialect: dialect === 'mysql' ? MySQL : dialect === 'sqlite' ? SQLite : PostgreSQL, upperCaseKeywords: true }),
+					EditorView.contentAttributes.of({ 'aria-label': 'Query editor' }),
 					placeholder('Write SQL, then press Ctrl+Enter to run. Select text to run only that part.'),
 					Prec.highest(
 						keymap.of([

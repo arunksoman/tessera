@@ -76,12 +76,54 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+      - run: npm run budget
       - name: Scan npm dependencies for vulnerabilities
         uses: google/osv-scanner-action/osv-scanner-action@v2.7.1 # dependabot will pin to a SHA
         with:
           scan-args: |-
             --config=osv-scanner.toml
             --lockfile=web/package-lock.json
+            --lockfile=web/e2e/package-lock.json
+
+  browser:
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            web/e2e/package-lock.json
+      - run: scripts/build-web.sh
+      - run: go build -o tess ./cmd/tess
+      - run: npm ci --ignore-scripts && npx playwright install --with-deps chromium firefox webkit
+        working-directory: web/e2e
+      - name: Accessibility, in both themes
+        run: node web/e2e/axe.mjs
+      # Runners have no GPU, so this floor catches a collapse. The 55 FPS target needs real
+      # hardware; the job summary shows how far each browser got.
+      - name: Grid frame rate
+        run: node web/e2e/fps.mjs
+        env:
+          FPS_FLOOR: "0.25"
+      - run: docker compose up -d --wait --build
+      - name: CSP
+        run: |
+          export PLAYWRIGHT_DIR="$PWD/web/e2e"
+          BROWSERS=chromium,firefox node web/spikes/csp/check.mjs
+          # WebKit logs a message for a system theme change that no element causes; see spike-results.md.
+          BROWSERS=webkit SKIP="system theme change" node web/spikes/csp/check.mjs
+      - name: SQL tab
+        run: PLAYWRIGHT_DIR="$PWD/web/e2e" node web/spikes/sqltab/check.mjs
+      - name: Grid prototype, 1M rows
+        run: PLAYWRIGHT_DIR="$PWD/web/e2e" node web/spikes/grid/measure.mjs && PLAYWRIGHT_DIR="$PWD/web/e2e" node web/spikes/grid/theme.mjs
 
   vulnerabilities:
     strategy:

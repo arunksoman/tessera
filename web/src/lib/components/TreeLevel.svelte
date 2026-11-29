@@ -106,12 +106,12 @@
 	}
 </script>
 
-<ul role={depth === 0 ? 'tree' : 'group'}>
+<ul>
 	{#each nodes as n (key(n))}
-		<li role="treeitem" aria-expanded={n.hasChildren ? !!open[key(n)] : undefined} aria-selected="false">
+		<li>
 			<div class="row" style:--depth={depth}>
 				{#if n.hasChildren}
-					<button class="twisty" aria-label={open[key(n)] ? 'Collapse' : 'Expand'} onclick={() => (open[key(n)] = !open[key(n)])}>
+					<button class="twisty" aria-label="{open[key(n)] ? 'Collapse' : 'Expand'} {n.label}" onclick={() => (open[key(n)] = !open[key(n)])}>
 						<Icon name={open[key(n)] ? 'chevronDown' : 'chevronRight'} size={14} />
 					</button>
 				{:else}
@@ -155,7 +155,7 @@
 	.row {
 		display: flex;
 		align-items: center;
-		padding-left: calc(var(--depth) * 14px + 8px);
+		padding-left: calc(var(--depth) * 14px);
 		height: 26px;
 	}
 	.row:hover {
@@ -165,7 +165,8 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		width: 16px;
+		width: 24px;
+		height: 24px;
 		flex: none;
 		border: 0;
 		background: none;

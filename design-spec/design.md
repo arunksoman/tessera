@@ -681,7 +681,7 @@ XLSX export is write-only, around 200 lines on `archive/zip` and `encoding/xml`,
 | `@codemirror/{state,view,commands,language,autocomplete,lint,search,lang-sql,lang-json}` and `@lezer/*` | Editor |
 | `sql-formatter` | Format SQL in the editor, PostgreSQL and MySQL dialects; a correct formatter needs a real tokenizer, so not hand-written. Loaded on first use |
 
-Build-time only: `@sveltejs/kit`, `@sveltejs/adapter-static`, `@sveltejs/vite-plugin-svelte` (Kit's required peer), `vite`, `typescript`, `svelte-check` (type checks `.svelte` files), `playwright`, `@axe-core/playwright`, `vitest`.
+Build-time only: `@sveltejs/kit`, `@sveltejs/adapter-static`, `@sveltejs/vite-plugin-svelte` (Kit's required peer), `vite`, `typescript`, `svelte-check` (type checks `.svelte` files), `playwright` and `axe-core` (browser and accessibility checks, in their own package in `web/e2e`).
 
 Excluded: Tailwind (design tokens in CSS variables suffice), component libraries, icon libraries (a small inline SVG set), and date libraries (`Intl`).
 
