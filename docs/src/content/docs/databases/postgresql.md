@@ -37,6 +37,17 @@ tess profile add app --tile postgres --host db.internal --user app --database ap
 tess profile add dev --tile postgres --host 127.0.0.1 --user postgres --database dev --tls disable --password-stdin
 ```
 
+## Tested connection modes
+
+Each is tested against a real PostgreSQL 14 and 18, including that it is refused when it should be:
+
+- Unix socket, with peer and SCRAM authentication.
+- All six `sslmode` values, with a trusted CA, an untrusted CA, and a certificate for another host. `require` with a CA checks it, as in libpq.
+- Client certificates, alone (`cert`) and with a password.
+- SCRAM and MD5 passwords.
+
+Not tested: encrypted client keys, LDAP, PAM, RADIUS, GSSAPI, and cloud login tokens.
+
 ## What works
 
 - **Tree:** schemas, then tables, views, and functions with their parameter types.
