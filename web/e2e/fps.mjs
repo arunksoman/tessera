@@ -2,7 +2,8 @@
 // WebKit, against the 55 FPS target. Fails on a blank frame, or on a frame rate under the floor.
 //
 // The target is for real hardware. A machine with no GPU paints in software, so FPS_FLOOR sets
-// what to enforce there, as a share of the rate the browser reaches while nothing moves.
+// what to enforce there, as a share of the target. FPS_FLOOR_WEBKIT is the same for WebKit, whose
+// software painting is far slower.
 //
 // Usage, from the repository root after `make` and `npm ci` in web/e2e:
 //   node web/e2e/fps.mjs [./tess]        HEADED=1 for visible windows, kept in the foreground
@@ -12,6 +13,7 @@ import { demo, runSQL, sqlTab, workspace } from './tess.mjs';
 
 const TARGET = 55;
 const FLOOR = Number(process.env.FPS_FLOOR ?? 0.9);
+const WEBKIT_FLOOR = Number(process.env.FPS_FLOOR_WEBKIT ?? FLOOR);
 
 // Times whole frames over a scroll pattern. A blank check costs a little in 2 frames of 30.
 const SCROLL = async ({ pattern, frames }) => {
@@ -74,7 +76,7 @@ for (const name of (process.env.BROWSERS ?? 'chromium,firefox,webkit').split(','
 		idle ??= r.fps;
 		// Drag and jump replace every cell on every frame, which no target covers.
 		const gated = pattern === 'wheel';
-		const ok = r.blanks === 0 && (!gated || r.fps >= Math.min(TARGET, idle) * FLOOR);
+		const ok = r.blanks === 0 && (!gated || r.fps >= Math.min(TARGET, idle) * (name === 'webkit' ? WEBKIT_FLOOR : FLOOR));
 		failed ||= !ok;
 		const row = `| ${name} ${browser.version()} | ${pattern} | ${r.fps} | ${r.p95} | ${r.max} | ${r.blanks} | ${r.fps >= TARGET ? 'yes' : 'no'}${ok ? '' : ' **FAIL**'} |`;
 		out.push(row);
