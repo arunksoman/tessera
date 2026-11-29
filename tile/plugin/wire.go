@@ -80,6 +80,8 @@ type OpenRequest struct {
 	Config tile.ConnConfig `json:"config"`
 	// Env names this connection's environment, for host.secret calls.
 	Env uint64 `json:"env"`
+	// Files is the host's file limit. A plugin built before it existed ignores it.
+	Files *tile.FileLimit `json:"files,omitempty"`
 }
 
 type OpenReply struct {

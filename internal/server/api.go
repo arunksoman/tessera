@@ -34,11 +34,14 @@ type api struct {
 	// allowFiles permits form fields that name files on this machine. Only a loopback
 	// server allows them, since there the browser user owns the machine.
 	allowFiles bool
-	mgr        *engine.Manager
-	mu         sync.Mutex
-	consoles   map[string]*console
-	plans      map[string]*pendingPlan
-	exports    map[string]*pendingExport
+	// files, if set, bounds the files a profile may name. With a folder, a server that is not
+	// on loopback takes file fields inside it.
+	files    *tile.FileLimit
+	mgr      *engine.Manager
+	mu       sync.Mutex
+	consoles map[string]*console
+	plans    map[string]*pendingPlan
+	exports  map[string]*pendingExport
 }
 
 type console struct {
@@ -336,14 +339,18 @@ func (a *api) checkProfile(name string, in saveProfileJSON) (store.Profile, erro
 			return p, badf("%q is not a setting of %s", k, in.Tile)
 		case f.Type == "secret":
 			return p, badf("%s is a secret; send it in secrets", f.Label)
-		case f.Type == "file" && !a.allowFiles && strings.TrimSpace(v) != "":
-			return p, badf("%s names a file on the server, which only a local tess serve allows", f.Label)
+		case f.Type == "file" && !a.allowFiles && (a.files == nil || a.files.Dir == "") && strings.TrimSpace(v) != "":
+			return p, badf("%s names a file on the server, which only a local tess serve or one with --file-dir allows", f.Label)
 		}
 		v = strings.TrimSpace(v)
 		if v == "" {
 			continue
 		}
 		switch f.Type {
+		case "file":
+			if err := a.files.Check(v); err != nil {
+				return p, badf("%s: %v", f.Label, err)
+			}
 		case "int":
 			if strings.Trim(v, "0123456789") != "" {
 				return p, badf("%s must be a number", f.Label)

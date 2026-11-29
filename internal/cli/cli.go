@@ -36,7 +36,7 @@ Usage:
   tess profile rm NAME
   tess connect NAME
   tess tui [NAME]
-  tess serve [--addr HOST:PORT] [--tls-cert FILE --tls-key FILE] [--behind-proxy] [--allow-host NAME] [--no-browser]
+  tess serve [--addr HOST:PORT] [--tls-cert FILE --tls-key FILE] [--behind-proxy] [--allow-host NAME] [--file-dir DIR] [--no-browser]
   tess query -c NAME [-f table|csv|json] [--yes] [--raw] [--timeout 30s] [SQL]
   tess history -c NAME [-n 20]
   tess audit verify

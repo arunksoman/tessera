@@ -50,6 +50,8 @@ type Env struct {
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Secret returns a named secret such as "password". It is empty if not set.
 	Secret func(ctx context.Context, name string) ([]byte, error)
+	// Files bounds the files the connection may reach. Nil means no limit.
+	Files *FileLimit
 }
 
 // ConnConfig holds validated form values. It never holds secrets.

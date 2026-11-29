@@ -26,6 +26,7 @@ func serve(ctx context.Context, app *cli.App, args []string) int {
 		cfg.AllowedHosts = append(cfg.AllowedHosts, v)
 		return nil
 	})
+	fs.StringVar(&cfg.FileDir, "file-dir", "", "let connections open files, such as SQLite databases, only in `DIR`")
 	noBrowser := fs.Bool("no-browser", false, "print the link without opening a browser")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

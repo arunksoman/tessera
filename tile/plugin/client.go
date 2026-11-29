@@ -108,7 +108,7 @@ func (c *Client) ConfigWarnings(cfg tile.ConnConfig) []string {
 func (c *Client) Open(ctx context.Context, cfg tile.ConnConfig, env tile.Env) (tile.Conn, error) {
 	envID := c.addEnv(env)
 	var reply OpenReply
-	if err := c.p.call(ctx, MOpen, OpenRequest{Config: cfg, Env: envID}, &reply); err != nil {
+	if err := c.p.call(ctx, MOpen, OpenRequest{Config: cfg, Env: envID, Files: env.Files}, &reply); err != nil {
 		c.dropEnv(envID)
 		return nil, err
 	}

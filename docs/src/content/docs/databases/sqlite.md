@@ -19,7 +19,14 @@ tess profile add scratch --tile sqlite --set path=./scratch.db --set create=true
 | `path` | The database file. Required. |
 | `create` | `true` creates the file if it is missing. Without it, a missing file is an error, so a typo never creates an empty database. |
 
-In the web app the path field has a file picker, which can also name a new file. A `tess serve` that is not on loopback refuses file fields.
+In the web app the path field has a file picker, which can also name a new file. A `tess serve` that is not on loopback refuses file fields, unless `--file-dir` names the one folder they may be in.
+
+## On a shared server
+
+On loopback, and in the command line and terminal UI, SQL can reach any file you can: `ATTACH` opens one and `VACUUM INTO` writes one, both gated as writes. A `tess serve` that is not on loopback, or that has `--file-dir`, limits every SQLite connection:
+
+- SQL reaches no file but the profile's own. SQLite itself refuses `ATTACH`, `VACUUM INTO`, and the `temp_store_directory` and `data_store_directory` pragmas. A plain `VACUUM` still works.
+- With `--file-dir DIR`, the profile's file must be inside `DIR`, after following links. That covers profiles saved from the command line too.
 
 ## Opening files you did not create
 

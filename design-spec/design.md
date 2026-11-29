@@ -30,7 +30,7 @@ These are the places where the brief cannot be met as written, with the proposed
 5. **"Read-only connections" is a guardrail, not a security boundary.** A client cannot fully prove a statement is safe: `SELECT my_writing_function()`, `EXPLAIN ANALYZE DELETE`, and MySQL's executable comments `/*!50000 DROP TABLE x */` all defeat naive checks. Resolution: use server-enforced read-only transactions where available, classify statements on a default-deny basis, and tell admins that the only hard guarantee is a read-only database role.
 6. **"Per-user, per-connection permissions" cannot extend to tables.** Tessera cannot reliably parse arbitrary text in every language, so permissions stop at the connection level: `viewer` (browse only, no console), `reader`, `editor`, `admin`. Finer control belongs to database roles, and each Tessera role can map to different database credentials.
 7. **"Transactional apply" is not possible everywhere.** MySQL DDL commits implicitly. Redis `MULTI` has no rollback. Elasticsearch has no transactions. Resolution: each plan declares its `Atomicity`, and the preview shows it before the user applies.
-8. **"No breaking changes for future plugins" cannot be promised before those plugins exist.** Resolution: the contract stays `v0` until the Redis and MongoDB tiles have shipped, and a small Redis tile is built during the MVP to find SQL-centric mistakes early.
+8. **"No breaking changes for future plugins" cannot be promised before those plugins exist.** Resolution: the contract stays `v0` until the ClickHouse, MongoDB, and Elasticsearch plugins have shipped on it, and a small Redis tile is built during the MVP to find SQL-centric mistakes early.
 9. **Identical shortcuts across web and TUI are impossible.** Browsers reserve `Ctrl+T` and `Ctrl+W`. Many terminals cannot distinguish `Ctrl+Enter`. Resolution: one shared action map with documented fallbacks (section 12).
 10. **Visual designers will not reach the TUI.** The TUI gets the same operations through forms and previews. The feature parity is in operations, not in presentation.
 11. **"Responsive" stops at tablet width.** A data grid and an editor have no useful phone layout. A phone gets a usable read-only view at most.
@@ -292,7 +292,7 @@ A separate process is not a sandbox: a plugin runs with the user's OS privileges
 - Within a major version, only additions: new facets, capabilities, methods, and optional fields.
 - Tiles declare features through capabilities and facets, not through version checks.
 - A breaking change means `tile/v2` and a host that serves both for at least one year.
-- `v0` makes no promises. `v1` is declared after the Redis and MongoDB tiles ship.
+- `v0` makes no promises. `v1` is declared after the ClickHouse, MongoDB, and Elasticsearch plugins ship. It does not wait for a Redis tile.
 
 ## 4. CRUD and admin design
 
@@ -435,7 +435,7 @@ A profile names a file, never a connection string. The path is percent-encoded i
 
 ### DuckDB
 
-DuckDB is an official plugin in `plugins/duckdb`, not a built-in tile, because its driver needs cgo. It links DuckDB statically, so the plugin binary is all a user installs. A profile names a file, or leaves the path empty (or `:memory:`) for an in-memory database that lives as long as the connection and is shared by its sessions; a path containing `?` is refused, since the driver reads settings after one. A missing file is an error unless the profile asks to create it. Extensions never install or load on their own, and community extensions are off, so a view in an untrusted file cannot pull in `httpfs` to send data out. Unless the profile allows it, `enable_external_access` is off, so SQL cannot read or write any file or URL but the database itself, and cannot turn that back on. DuckDB opens a file once per process with one set of settings, so two profiles for the same file must agree on that choice. Access mode is set for the whole database, not per connection, so a read-only profile rests on the engine's gate alone. DuckDB's block comments do not nest, unlike PostgreSQL's, so it has its own `sqlish` dialect. The tree shows the opened database's schemas, tables, and views. DuckDB has no triggers, so the plugin has no designer yet. Its JSON plans come back in a second column, so it offers text plans only. Statements that are not queries return a `Count` or `Success` column, which the plugin turns into a summary when its classifier agrees the statement is not a read.
+DuckDB is an official plugin in `plugins/duckdb`, not a built-in tile, because its driver needs cgo. It links DuckDB statically, so the plugin binary is all a user installs. A profile names a file, or leaves the path empty (or `:memory:`) for an in-memory database that lives as long as the connection and is shared by its sessions; a path containing `?` is refused, since the driver reads settings after one. A missing file is an error unless the profile asks to create it. Extensions never install or load on their own, and community extensions are off, so a view in an untrusted file cannot pull in `httpfs` to send data out. Unless the profile allows it, `enable_external_access` is off, so SQL cannot read or write any file or URL but the database itself, and cannot turn that back on. DuckDB opens a file once per process with one set of settings, so two profiles for the same file must agree on that choice. Access mode is set for the whole database, not per connection, so a read-only session instead runs every statement in a read-only transaction, in which DuckDB refuses writes to any database; whether the user's own transaction is still open is asked of DuckDB, not inferred. The driver decodes JSON, so a statement that returns JSON is prepared, and run inside one that casts its JSON to text. DuckDB's block comments do not nest, unlike PostgreSQL's, so it has its own `sqlish` dialect. The tree shows the opened database's schemas, tables, and views. DuckDB has no triggers, so the plugin has no designer yet. Its JSON plans come back in a second column, so it offers text plans only. Statements that are not queries return a `Count` or `Success` column, which the plugin turns into a summary when its classifier agrees the statement is not a read.
 
 **Host-owned dialing:** the engine passes `Env.Dial` to each driver (`pgconn` `DialFunc`, MySQL custom `DialFunc`, and equivalents for the future drivers), so SSH and dial policy live in one place.
 
@@ -509,7 +509,7 @@ Database credentials, SSH keys, query results, history and audit data, and the a
 | SSRF: the server becomes a pivot into the internal network | Only admins create connections. Dial policy denies link-local and metadata addresses (`169.254.169.254`) by default, with an optional allowlist. |
 | Malicious database server | `LOAD DATA LOCAL` stays disabled (`allowAllFiles=false`). Strict limits on message size. Cell previews are truncated. |
 | Malicious SQLite file | Defensive mode, `trusted_schema` off, and no extensions. A file is still parsed by SQLite in process, so a crafted one can only be refused cleanly, not sandboxed. |
-| Web user names a SQLite path | A profile opens any file the `tess` user can read, and `ATTACH` or `VACUUM INTO` can write others, both gated as writes. On loopback that is the user's own access. A non-loopback server needs an allowed directory, which is not built yet. The connection form's file picker lists folders through `GET /api/files`, which, like file fields, only a loopback server answers. |
+| Web user names a SQLite path | A profile opens any file the `tess` user can read, and `ATTACH` or `VACUUM INTO` can write others, both gated as writes. On loopback that is the user's own access. A non-loopback server passes every tile a file limit in `Env.Files`: SQLite's authorizer refuses `ATTACH`, `VACUUM INTO`, and the directory pragmas, and DuckDB refuses `external`. `--file-dir` adds the one folder profiles may name files in, checked after following links. A plugin built before the limit existed ignores it. The connection form's file picker lists folders through `GET /api/files`, which only a loopback server answers. |
 | Man in the middle | Verified TLS by default on new remote profiles, with a visible warning for weak modes. SSH host keys are checked against `known_hosts` with trust on first use, never `InsecureIgnoreHostKey`. |
 | Credential stuffing | Argon2id password hashes, rate limits per IP and account, optional OIDC, secure session cookies with server-side revocation |
 | Accidental production damage | Environment tags, confirmations, type-to-confirm on tagged production, plan preview |
@@ -812,15 +812,15 @@ Every item can change the design, so these run before anything else.
 - FK jump, form view, bulk edit, duplicates, visual filter builder.
 - Import with streaming; SQL and XLSX export; `pg_dump` and `mysqldump` helpers.
 - Plan tree view, saved queries, command palette, full TUI forms.
-- Multi-user server: accounts, OIDC, roles, rate limits.
+- Single administrator on a server, with a Helm chart. Multi-user (accounts, OIDC, roles, rate limits) comes after 1.0.
 - Kerberos for PostgreSQL. Security audit. Signed releases.
 
 **Exit:** v1.0, external audit findings resolved.
 
 ### Phase 3, NoSQL (about 4 to 6 months)
 
-- Redis tile released, then MongoDB, then Elasticsearch/OpenSearch, in order of validating value. The SQLite tile was pulled forward into Phase 2.
-- Per-language editors and JSON tree, per-type Redis editors.
+- Pulled forward before 1.0, as official plugins: ClickHouse, then MongoDB, then Elasticsearch/OpenSearch. The [roadmap](https://github.com/arunksoman/tessera/issues/85) holds the order. The SQLite tile was pulled forward into Phase 2. Redis comes after 1.0.
+- Per-language editors and JSON tree. Per-type Redis editors, with Redis.
 - Freeze `tile` at `v1`. The out-of-process host, signing, and install were built early, in Phase 1.
 
 **Exit:** a third-party tile passes `tiletest` out of process within the 15% gate.
@@ -832,7 +832,7 @@ Every item can change the design, so these run before anything else.
 
 ### Beyond
 
-Query sharing and charts from Redash, ER diagrams, Cassandra and ClickHouse tiles, and data diff. These stay out until after Phase 3, so they cannot bend the core.
+Query sharing and charts from Redash, ER diagrams, a Cassandra tile, and data diff. These stay out until after Phase 3, so they cannot bend the core.
 
 ## 14. Risks and open questions
 
@@ -842,7 +842,7 @@ Query sharing and charts from Redash, ER diagrams, Cassandra and ClickHouse tile
 |---|---|---|---|
 | Admin scope never ends (phpMyAdmin has 20+ years of features) | High | High | `Actions` as data, and a ranked list. Cut by usage data, not by parity. |
 | Custom grid misses targets or accessibility | Medium | High | First spike in M0. Fallback: canvas plus a parallel accessible table view. |
-| Contract is wrong for NoSQL | Medium | High | Internal Redis tile in MVP, `v0` until proven |
+| Contract is wrong for NoSQL | Medium | High | `v0` until the ClickHouse, MongoDB, and Elasticsearch plugins have proved it |
 | Classifier misses a dangerous statement | Medium | High | Default-deny, corpus and fuzz tests. Documented as a guardrail, not a boundary. |
 | Tessera becomes a credential honeypot if `tess serve` is exposed | Medium | Critical | Safe defaults, audit, external review |
 | WebKit performance differs from Chromium | Medium | Medium | Test on WebKit from M0 |

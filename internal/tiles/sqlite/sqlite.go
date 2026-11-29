@@ -11,11 +11,12 @@ import (
 	"io"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite" // registers the "sqlite" driver
+	sqlitedriver "modernc.org/sqlite" // also registers the "sqlite" driver
 
 	"github.com/arunksoman/tessera/internal/lang/sqlish"
 	"github.com/arunksoman/tessera/internal/tiles/sqlgen"
@@ -73,16 +74,19 @@ func dsn(values map[string]string) (string, error) {
 	return (&url.URL{Scheme: "file", Path: p, RawQuery: q.Encode()}).String(), nil
 }
 
-func (Tile) Open(ctx context.Context, cfg tile.ConnConfig, _ tile.Env) (tile.Conn, error) {
+func (Tile) Open(ctx context.Context, cfg tile.ConnConfig, env tile.Env) (tile.Conn, error) {
 	name, err := dsn(cfg.Values)
 	if err != nil {
 		return nil, err
+	}
+	if err := env.Files.Check(cfg.Values["path"]); err != nil {
+		return nil, fmt.Errorf("sqlite: %w", err)
 	}
 	db, err := sql.Open("sqlite", name)
 	if err != nil {
 		return nil, err
 	}
-	c := &conn{db: db}
+	c := &conn{db: db, limited: env.Files != nil}
 	if err := c.Ping(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("sqlite: %s: %w", cfg.Values["path"], err)
@@ -90,7 +94,10 @@ func (Tile) Open(ctx context.Context, cfg tile.ConnConfig, _ tile.Env) (tile.Con
 	return c, nil
 }
 
-type conn struct{ db *sql.DB }
+type conn struct {
+	db      *sql.DB
+	limited bool // sessions reach no file but the profile's own
+}
 
 func (c *conn) Capabilities() tile.Capabilities {
 	on := tile.CapInfo{Supported: true}
@@ -111,6 +118,12 @@ func (c *conn) Session(ctx context.Context, opt tile.SessionOptions) (tile.Sessi
 		return nil, err
 	}
 	s := &session{sc: sc}
+	if c.limited {
+		if err := sc.Raw(s.limit); err != nil {
+			s.Close()
+			return nil, err
+		}
+	}
 	if opt.ReadOnly {
 		// SQLite itself refuses writes to every attached database while this is on.
 		if _, err := sc.ExecContext(ctx, `PRAGMA query_only = 1`); err != nil {
@@ -121,7 +134,32 @@ func (c *conn) Session(ctx context.Context, opt tile.SessionOptions) (tile.Sessi
 	return s, nil
 }
 
-type session struct{ sc *sql.Conn }
+type session struct {
+	sc     *sql.Conn
+	vacuum bool // the statement being run is a plain VACUUM
+}
+
+// plainVacuum matches VACUUM alone, with no INTO and no second statement. It is strict on
+// purpose: a form it misses is refused, not allowed.
+var plainVacuum = regexp.MustCompile(`(?i)^\s*VACUUM(\s+\w+)?\s*;?\s*$`)
+
+// limit makes SQLite refuse to compile anything that reaches another file. VACUUM attaches a
+// temporary database named ”, which the driver cannot tell from a name that is an expression,
+// so an empty name is allowed only while a plain VACUUM runs.
+func (s *session) limit(dc any) error {
+	r, ok := dc.(sqlitedriver.AuthorizerRegisterer)
+	if !ok {
+		return errors.New("sqlite: the driver cannot limit files")
+	}
+	return r.RegisterAuthorizer(func(action sqlitedriver.AuthorizerActionCode, arg, _, _, _ string) sqlitedriver.AuthorizerReturnCode {
+		switch {
+		case action == sqlitedriver.AuthAttach && (arg != "" || !s.vacuum),
+			action == sqlitedriver.AuthPragma && (strings.EqualFold(arg, "temp_store_directory") || strings.EqualFold(arg, "data_store_directory")):
+			return sqlitedriver.AuthorizerDeny
+		}
+		return sqlitedriver.AuthorizerOK
+	})
+}
 
 // Close discards the connection rather than resetting it: temporary tables, attached databases,
 // and PRAGMAs all live on it, and opening a new one costs little in process.
@@ -162,6 +200,7 @@ func bind(vs []tile.Value) []any {
 
 func (s *session) Execute(ctx context.Context, req tile.Request) (tile.ResultStream, error) {
 	st := &stream{s: s, ctx: ctx, text: req.Text}
+	s.vacuum = plainVacuum.MatchString(req.Text)
 	// changes() keeps the count of the last INSERT, UPDATE, or DELETE, even after DDL, so the
 	// total before and after tells whether this statement changed anything.
 	if err := s.sc.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&st.before); err != nil {
