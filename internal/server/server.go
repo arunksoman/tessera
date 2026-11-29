@@ -274,7 +274,7 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 // Run listens, prints the launch URL to out, and serves until ctx ends.
 // ready, if not nil, gets the launch URL once the server accepts connections.
 func (s *Server) Run(ctx context.Context, out io.Writer, ready func(url string)) error {
-	ln, err := net.Listen("tcp", s.cfg.Addr)
+	ln, err := listenHTTP(s.cfg.Addr, net.Listen)
 	if err != nil {
 		return err
 	}
