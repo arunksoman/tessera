@@ -23,7 +23,7 @@ const server = (port, tls) => ['--host', '127.0.0.1', '--port', port, '--user', 
 // an integer past JavaScript's safe range that the database keeps exactly.
 const recursive = (from) => `WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM g WHERE n < ${from}) `;
 const databases = {
-  pg: { tile: 'postgres', args: server('55418', 'disable'), txDDL: true, returning: true, many: 'SELECT n FROM generate_series(1, 60000) g(n)' },
+  pg: { failedCommit: true, tile: 'postgres', args: server('55418', 'disable'), txDDL: true, returning: true, many: 'SELECT n FROM generate_series(1, 60000) g(n)' },
   mysql: { tile: 'mysql', args: server('53384', 'DISABLED'), txDDL: false,
     many: `${recursive(300)}SELECT a.n FROM g a, (SELECT n FROM g WHERE n <= 200) b` },
   mariadb: { tile: 'mysql', args: server('53114', 'DISABLED'), txDDL: false, returning: true, many: 'SELECT seq AS n FROM seq_1_to_60000' },
@@ -178,6 +178,17 @@ async function check(page, name, db, step) {
     await txOpen.waitFor({ state: 'detached' });
     await page.getByRole('radio', { name: 'Auto commit' }).click();
     if ((await probe()) !== '17') throw new Error('committed row missing');
+  });
+  await step('failed transaction cannot commit', async () => {
+    if (!db.failedCommit) return;
+    await page.getByRole('radio', { name: 'Manual commit' }).click();
+    await setSQL('INSERT INTO sqltab_probe VALUES (1); SELECT 1 / 0');
+    await page.keyboard.press('Control+Enter');
+    await page.locator('.results .error-box').waitFor();
+    await page.getByRole('button', { name: 'Commit', exact: true }).click();
+    await page.locator('.toast.error').filter({ hasText: 'not committed' }).waitFor({ timeout: 5000 });
+    await txOpen.waitFor({ state: 'detached' });
+    await page.getByRole('radio', { name: 'Auto commit' }).click();
   });
   await step('manual commit: DDL', async () => {
     await page.getByRole('radio', { name: 'Manual commit' }).click();
