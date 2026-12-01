@@ -1,5 +1,6 @@
 import { api, randomId, type Filter, type Profile, type Ref, type Tile } from './api';
 import { browseTitle } from './keys.ts';
+import { parseSaved } from './session.ts';
 import { parseRecent, renameRecent, touchRecent, type Recent } from './connections.ts';
 
 export type Tab =
@@ -40,6 +41,10 @@ class AppState {
 	expanded = $state<Record<string, boolean>>({});
 	dialog = $state<ObjectDialog | null>(null);
 	jobs = $state<Job[]>([]);
+	/** What closing each tab would lose, by tab id. */
+	risks = $state<Record<string, string>>({});
+	/** The tab waiting for the user to confirm closing it. */
+	closing = $state<Tab | null>(null);
 	private toastTimer: ReturnType<typeof setTimeout> | undefined;
 
 	activeTab = $derived(this.tabs.find((t) => t.id === this.active) ?? null);
@@ -122,10 +127,64 @@ class AppState {
 		}
 	}
 
+	/** Says what closing a tab would lose, or nothing. */
+	setRisk(id: string, risk: string) {
+		if (risk) this.risks[id] = risk;
+		else delete this.risks[id];
+	}
+
+	/** Whether closing this page, or only a connection's tabs, would lose work. */
+	risky(profile?: string) {
+		return this.tabs.some((t) => (profile === undefined || t.profile === profile) && this.risks[t.id]);
+	}
+
+	/** Closes a tab, asking first if that would lose work. */
+	askClose(id: string) {
+		if (this.risks[id]) this.closing = this.tabs.find((t) => t.id === id) ?? null;
+		else this.closeTab(id);
+	}
+
+	/** Keeps the text of the SQL tabs for a reload of this page. */
+	saveTabs(saved: string) {
+		try {
+			sessionStorage.setItem(tabsKey, saved);
+		} catch {
+			// storage blocked or full: a reload starts empty
+		}
+	}
+
+	snapshot() {
+		const sql = this.tabs.filter((t) => t.kind === 'sql');
+		return JSON.stringify({
+			tabs: sql.map(({ profile, title, sql, manual }) => ({ profile, title, sql, manual })),
+			active: sql.findIndex((t) => t.id === this.active)
+		});
+	}
+
+	/** Opens the SQL tabs saved before a reload, as new tabs: their sessions ended with the page. */
+	restoreTabs() {
+		let text: string | null = null;
+		try {
+			text = sessionStorage.getItem(tabsKey);
+		} catch {
+			return;
+		}
+		const saved = parseSaved(text, this.profiles.map((p) => p.name));
+		const tabs = saved.tabs.map((t): Tab => ({ id: randomId(), kind: 'sql', ...t }));
+		this.tabs.push(...tabs);
+		this.active = (tabs[saved.active] ?? tabs[0])?.id ?? null;
+	}
+
+	/** Ends every SQL session, as this page goes away. */
+	leave() {
+		for (const t of this.tabs) if (t.kind === 'sql') api.closeTab(t.profile, t.id);
+	}
+
 	closeTab(id: string) {
 		const i = this.tabs.findIndex((t) => t.id === id);
 		if (i < 0) return;
 		const [tab] = this.tabs.splice(i, 1);
+		delete this.risks[id];
 		if (tab.kind === 'sql') api.closeTab(tab.profile, tab.id);
 		if (this.active === id) this.active = this.tabs[Math.min(i, this.tabs.length - 1)]?.id ?? null;
 	}
@@ -188,6 +247,7 @@ class AppState {
 	}
 }
 
+const tabsKey = 'tessera-tabs';
 const recentKey = 'tessera-recent';
 
 function readRecent(): Recent[] {

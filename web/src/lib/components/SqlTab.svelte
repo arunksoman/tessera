@@ -44,6 +44,9 @@
 	let held = 0;
 	// Whether the response of the last run came through to its end.
 	let ended = false;
+	$effect(() => {
+		app.setRisk(tab.id, inTx || (running && tab.manual) ? 'It has an open transaction, which will roll back.' : '');
+	});
 	onDestroy(() => {
 		controller?.abort();
 		hold(tab.id, 0);
@@ -291,6 +294,9 @@
 		target.addEventListener('pointerup', up);
 	}
 </script>
+
+<!-- A page shown again from the back-forward cache: its sessions ended when it was left. -->
+<svelte:window onpageshow={(e) => e.persisted && settle()} />
 
 <div class="sql" style:--split="{split}%">
 	<div class="toolbar">

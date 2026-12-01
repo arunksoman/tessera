@@ -257,8 +257,9 @@ export const api = {
 	},
 	/** Whether the tab has a transaction open, once a script that was cancelled has stopped. */
 	tabState: (profile: string, tab: string) => call<{ inTx: boolean }>('GET', `${conn(profile)}/tabs/${encodeURIComponent(tab)}`),
+	/** Ends the tab's session, which rolls back an open transaction. Also sent as the page goes away. */
 	closeTab: (profile: string, tab: string) =>
-		call<void>('DELETE', `${conn(profile)}/tabs/${encodeURIComponent(tab)}`).catch(() => {}),
+		fetch(`${conn(profile)}/tabs/${encodeURIComponent(tab)}`, { method: 'DELETE', credentials: 'same-origin', keepalive: true }).catch(() => {}),
 
 	/**
 	 * Streams a script's results. Aborting the signal cancels the statement on the server. With

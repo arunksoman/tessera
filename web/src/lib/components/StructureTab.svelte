@@ -87,6 +87,8 @@
 		});
 	});
 
+	$effect(() => app.setRisk(tab.id, pending ? 'It has structure changes that were not applied.' : ''));
+
 	function reload() {
 		if (pending && !confirm('Discard your unapplied structure changes?')) return;
 		load();

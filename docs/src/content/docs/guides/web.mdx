@@ -91,6 +91,8 @@ Use `Cmd` in place of `Ctrl` on macOS. An empty tab shows this list.
 
 **Cancel in a transaction** stops the statement and leaves the transaction open, so commit or roll back what ran before it. On PostgreSQL a cancelled or failed statement fails the whole transaction: it can only roll back, and **Commit** reports that it did. The badge shows what the server says, so it also goes away when a deadlock ends the transaction.
 
+**Closing and reloading.** Closing a tab that has an open transaction or unapplied edits asks first, and so does closing or reloading the page. The text of SQL tabs and their commit mode survive a reload, kept in this browser tab's own storage. Results, browse tabs, unapplied edits, and sessions do not: leaving the page ends its sessions, which rolls back open transactions. If the browser crashes, or its connection to the server is lost, they end after 30 minutes without use.
+
 **Safety.** Statements that need confirmation open a dialog before anything runs. See [Safety](/guides/safety/).
 
 ## Browsing a table
