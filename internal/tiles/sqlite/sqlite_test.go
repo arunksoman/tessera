@@ -40,6 +40,11 @@ func harness(t *testing.T, tl tile.Tile) tiletest.Harness {
 		SleepSQL:       `WITH RECURSIVE g(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM g WHERE n < 1e12) SELECT count(*) FROM g`,
 		ArgMark:        "?",
 		InexactDecimal: true,
+		State: []tiletest.StateCheck{
+			{Name: "pragma", Set: `PRAGMA cache_size = 77`, Probe: `PRAGMA cache_size`},
+			{Name: "temporary table", Set: `CREATE TEMP TABLE tt_state AS SELECT 1 AS n`, Probe: `SELECT n FROM tt_state`},
+			{Name: "attached database", Set: `ATTACH ':memory:' AS tt_state`, Probe: `SELECT count(*) FROM pragma_database_list`},
+		},
 		HostileTable: func(t *testing.T, s tile.Session) string {
 			name := "we\"ird`; DROP TABLE orders;--'x]"
 			quoted := `"we""ird` + "`" + `; DROP TABLE orders;--'x]"`

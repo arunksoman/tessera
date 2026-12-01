@@ -41,8 +41,17 @@ type Harness struct {
 	CreateRoutine func(t *testing.T, s tile.Session)
 	// LargeType is a column type for text of any length, such as longtext. Empty means text.
 	LargeType string
+	// State lists ways a statement changes its session, to check that none reaches the next one.
+	// Nil skips that.
+	State []StateCheck
 	// Design sets up the structure tests. Nil skips them, for stores without a Designer.
 	Design *Design
+}
+
+// StateCheck is one kind of session state. Probe returns one value, or fails, differently after Set
+// has run in the same session.
+type StateCheck struct {
+	Name, Set, Probe string
 }
 
 // Run runs the conformance suite.
@@ -57,6 +66,7 @@ func Run(t *testing.T, h Harness) {
 	t.Run("EarlyCloseIsFast", func(t *testing.T) { testEarlyClose(t, h) })
 	t.Run("ReadOnlySession", func(t *testing.T) { testReadOnly(t, h) })
 	t.Run("SessionState", func(t *testing.T) { testSessionPooled(t, h) })
+	t.Run("SessionStateEnds", func(t *testing.T) { testSessionState(t, h) })
 	t.Run("TreePaging", func(t *testing.T) { testTreePaging(t, h) })
 	t.Run("Describe", func(t *testing.T) { testDescribe(t, h) })
 	t.Run("TreeRoutines", func(t *testing.T) { testTreeRoutines(t, h) })
@@ -394,6 +404,55 @@ func testSessionPooled(t *testing.T, h Harness) {
 		}
 		mustCollect(t, rw, `UPDATE customers SET name = name WHERE email = 'nobody@example.com'`)
 		rw.Close()
+	}
+}
+
+// testSessionState checks that what a statement sets on its session ends with the session.
+func testSessionState(t *testing.T, h Harness) {
+	if len(h.State) == 0 {
+		t.Skip("no session state listed")
+	}
+	probe := func(s tile.Session, text string) string {
+		c, err := collect(context.Background(), s, tile.Request{Text: text})
+		if err != nil || len(c.rows) == 0 {
+			return "nothing"
+		}
+		return string(c.rows[0][0].Raw)
+	}
+	for _, sc := range h.State {
+		t.Run(sc.Name, func(t *testing.T) {
+			c := h.Open(t)
+			first, err := c.Session(context.Background(), tile.SessionOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer first.Close()
+			before := probe(first, sc.Probe)
+			mustCollect(t, first, sc.Set)
+			after := probe(first, sc.Probe)
+			if before == after {
+				t.Fatalf("%q changed nothing that %q can see: %s", sc.Set, sc.Probe, before)
+			}
+			first.Close()
+			// A server may release what a closed connection held a moment later.
+			var got string
+			for range 20 {
+				next, err := c.Session(context.Background(), tile.SessionOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = probe(next, sc.Probe)
+				next.Close()
+				if got == before {
+					return
+				}
+				if got != after {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			t.Fatalf("after %q the next session sees %s, want %s", sc.Set, got, before)
+		})
 	}
 }
 

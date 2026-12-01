@@ -40,6 +40,11 @@ func harness(t *testing.T, tl tile.Tile) tiletest.Harness {
 		// Runs until interrupted.
 		SleepSQL: `SELECT count(*) FROM range(1000000000000)`,
 		ArgMark:  "$1",
+		State: []tiletest.StateCheck{
+			{Name: "setting", Set: `SET search_path = 'pg_catalog'`, Probe: `SELECT current_setting('search_path')`},
+			{Name: "variable", Set: `SET VARIABLE tt_state = 7`, Probe: `SELECT getvariable('tt_state')`},
+			{Name: "temporary table", Set: `CREATE TEMP TABLE tt_state AS SELECT 1 AS n`, Probe: `SELECT n FROM tt_state`},
+		},
 		HostileTable: func(t *testing.T, s tile.Session) string {
 			name := "we\"ird`; DROP TABLE orders;--'x]"
 			quoted := `"we""ird` + "`" + `; DROP TABLE orders;--'x]"`

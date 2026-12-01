@@ -64,6 +64,7 @@ The database must hold the fixture tables from [`test/fixtures`](https://github.
 | `InexactDecimal` | Skips the exact-decimal check, for stores that keep decimals as floats |
 | `HostileTable` | Creates a table whose name is full of quoting characters, and returns the name |
 | `CreateRoutine` | Creates `tt_add(a, b)`; `nil` skips the routine tests |
+| `State` | Ways a statement changes its session, each with a probe that shows it; `nil` skips the check |
 | `Design` | Sets up the structure tests: `Create`, `IntType`, `TriggerAction`; `nil` skips them |
 
 ## What the suite checks
@@ -78,7 +79,8 @@ The database must hold the fixture tables from [`test/fixtures`](https://github.
 | `CancelStopsServer` | Cancelling stops the statement on the server |
 | `EarlyCloseIsFast` | Closing a stream early does not read the remaining rows |
 | `ReadOnlySession` | Read-only sessions refuse writes on the server |
-| `SessionState` | Session state does not leak through the pool |
+| `SessionState` | Read-only mode does not leak through the pool |
+| `SessionStateEnds` | Nothing a statement sets on its session, as listed in `State`, reaches the next session |
 | `TreePaging`, `Describe`, `TreeRoutines`, `Keys` | The tree pages correctly and describes objects and keys |
 | `HostileIdentifiers`, `BrowseHostile` | Quoting survives hostile names |
 | `BrowseLayout`, `BrowsePaging`, `BrowseFilter`, `BrowseKeyless` | Browsing with keyset or offset paging, sort, and filters |
