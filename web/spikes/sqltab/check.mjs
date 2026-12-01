@@ -43,6 +43,8 @@ async function check(page, name, db, step) {
   const editor = page.locator('.cm-content');
   const txOpen = page.getByText('transaction open');
   const setSQL = async (sql) => {
+    // Rows show before the run ends, and a tab ignores Run until it has.
+    await page.waitForFunction(() => !document.querySelector('.btn.danger'), null, { timeout: 10000 });
     await editor.click();
     await page.keyboard.press('Control+A');
     await page.keyboard.press('Delete');

@@ -280,6 +280,7 @@ Design sections 6 and 11. Its own module in `plugins/duckdb`, because the DuckDB
 - [x] Plugin on `duckdb-go`, statically linked: a file path, created only on request, or an in-memory database, extensions never installed or loaded on their own, file and URL access off unless the profile allows it
 - [x] Values: exact integers to 128 bits, decimals with their scale, times, intervals, UUIDs, and lists, structs, and maps as JSON
 - [x] Tree, browse, edit, load, and `EXPLAIN`, with the conformance suite in the unit tests, in and out of process
+- [ ] Bring back the macOS CI jobs and DuckDB plugin builds, paused in December 2026 because their runners are scarce
 - [x] CI on Linux, macOS, and Windows, and a release workflow for `duckdb-v*` tags that builds, signs, and publishes a descriptor
 - [x] End-to-end check: `tess` installs the plugin binary and queries a file through it
 - [x] DuckDB logo in the web app

@@ -1,12 +1,23 @@
 name: DuckDB plugin
 
-# Tests the DuckDB plugin on every platform it ships for, and builds its binaries. The plugin is
-# its own module in plugins/duckdb because its driver needs cgo; tess itself stays cgo-free.
+# Tests the DuckDB plugin on Linux and Windows, and builds its binaries. macOS is paused, because its
+# runners are scarce: add darwin/arm64 (macos-latest) and darwin/amd64 (macos-15-intel) to bring it
+# back. The plugin is its own module in plugins/duckdb because its driver needs cgo; tess itself
+# stays cgo-free.
 # The release workflow calls this with a version to keep the binaries.
 on:
   push:
     branches: [main]
+    paths: &paths
+      - .github/workflows/duckdb.yml
+      - plugins/duckdb/**
+      - tile/**
+      - internal/lang/sqlish/**
+      - internal/tiles/sqlgen/**
+      - go.mod
+      - go.sum
   pull_request:
+    paths: *paths
   workflow_call:
     inputs:
       version:
@@ -19,6 +30,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request stops the run of the old one. Other runs always finish.
+concurrency:
+  group: duckdb-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   build:
     strategy:
@@ -28,8 +44,6 @@ jobs:
           # The oldest Ubuntu runners, so the binaries need the oldest glibc we can give them.
           - { target: linux/amd64, os: ubuntu-22.04 }
           - { target: linux/arm64, os: ubuntu-22.04-arm }
-          - { target: darwin/arm64, os: macos-latest }
-          - { target: darwin/amd64, os: macos-15-intel }
           - { target: windows/amd64, os: windows-2025 }
     runs-on: ${{ matrix.os }}
     defaults:
