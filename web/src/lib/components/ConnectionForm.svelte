@@ -133,6 +133,7 @@
 
 	async function save(e: SubmitEvent) {
 		e.preventDefault();
+		if (editing && app.risky(editing.name) && !confirm('Saving ends the sessions of this connection, and its open tabs have work that may be lost. Save anyway?')) return;
 		busy = true;
 		error = '';
 		saved = null;

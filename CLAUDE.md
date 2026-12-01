@@ -66,7 +66,7 @@ Check the built app under the real CSP in three browsers with `PLAYWRIGHT_DIR=<d
 
 Check large values end to end in three browsers on SQLite with `PLAYWRIGHT_DIR=<dir> node web/spikes/large/check.mjs`.
 
-Check the SQL tab end to end in three browsers against PostgreSQL, MySQL, MariaDB, and SQLite with `PLAYWRIGHT_DIR=<dir> node web/spikes/sqltab/check.mjs`; it covers format, run current statement, result export, manual commit, and cancel. It needs `make` and the compose servers. `BROWSERS` and `DBS` limit the runs.
+Check the SQL tab end to end in three browsers against PostgreSQL, MySQL, MariaDB, and SQLite with `PLAYWRIGHT_DIR=<dir> node web/spikes/sqltab/check.mjs`; it covers format, run current statement, result export, manual commit, cancel, and reload. It needs `make` and the compose servers. `BROWSERS` and `DBS` limit the runs.
 
 A release comes from pushing an annotated tag like `v0.1.0` on a commit in `main`. The tag message becomes the release notes, and `scripts/release-build.sh` sets the version through `-X main.version`.
 

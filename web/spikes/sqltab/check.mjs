@@ -208,6 +208,48 @@ async function check(page, name, db, step) {
     await txOpen.waitFor({ state: 'detached' });
     await page.getByRole('radio', { name: 'Auto commit' }).click();
   });
+  await step('closing a tab asks', async () => {
+    await page.getByRole('radio', { name: 'Manual commit' }).click();
+    await run('INSERT INTO sqltab_probe VALUES (1)');
+    await txOpen.waitFor();
+    const dialog = page.getByRole('dialog');
+    const tabs = await page.locator('.tab').count();
+    await page.locator('.tab.on .close').click();
+    await dialog.getByText('open transaction').waitFor();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    await page.keyboard.press('Alt+w');
+    await dialog.waitFor();
+    await page.keyboard.press('Alt+w');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.waitFor({ state: 'detached' });
+    if ((await page.locator('.tab').count()) !== tabs) throw new Error('the tab closed');
+    await txOpen.waitFor();
+  });
+  await step('reload asks, keeps the text, and rolls back', async () => {
+    await setSQL('SELECT 41 + 1 AS kept');
+    let asked = '';
+    page.once('dialog', (d) => {
+      asked = d.type();
+      d.accept();
+    });
+    await page.reload();
+    if (asked !== 'beforeunload') throw new Error('reload did not ask');
+    await editor.waitFor();
+    if (!/41 \+ 1 AS kept/.test(await editor.innerText())) throw new Error(`text lost: ${await editor.innerText()}`);
+    if (await txOpen.count()) throw new Error('the transaction outlived its page');
+    if ((await page.getByRole('radio', { name: 'Manual commit' }).getAttribute('aria-checked')) !== 'true') throw new Error('commit mode lost');
+    await page.getByRole('radio', { name: 'Auto commit' }).click();
+    // Waits on the old transaction's locks if it is still there.
+    await run('ALTER TABLE sqltab_probe ADD COLUMN m int');
+    if ((await probe()) !== '7') throw new Error('the open transaction was not rolled back');
+    await run('INSERT INTO sqltab_probe (n) VALUES (1)');
+    await page.locator('.tab.on .close').click();
+    if (await page.getByRole('dialog').count()) throw new Error('asked with nothing to lose');
+    await page.getByTitle(`Open a SQL tab on ${name}`).first().click();
+    await editor.waitFor();
+    await run('ALTER TABLE sqltab_probe DROP COLUMN m');
+  });
   await step('manual commit: DDL', async () => {
     await page.getByRole('radio', { name: 'Manual commit' }).click();
     await run('CREATE TABLE sqltab_probe2 (n int)');

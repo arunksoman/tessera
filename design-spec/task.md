@@ -231,6 +231,7 @@ The grid prototype already follows light and dark themes, tested by `web/spikes/
 - [x] Inline SVG icons (Lucide paths and Simple Icons database logos, licences in `web/src/lib/icons`) instead of text glyphs
 - [x] CodeMirror editor with tabs and SQL keyword completion
 - [ ] Engine-driven autocomplete and query history in the editor
+- [x] Closing a tab or the page asks before losing a transaction or edits, SQL text survives a reload, and leaving the page rolls back
 - [x] SQL tab: auto and manual commit with commit and rollback, format SQL, run the statement at the cursor, and a keyboard shortcut list
 - [x] Export a query result shown in the SQL tab as CSV, JSON, or JSON Lines
 - [x] Export every row of a truncated result by running its statement again, read-only

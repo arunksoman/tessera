@@ -553,6 +553,20 @@ func TestExecManualCommitAfterCancel(t *testing.T) {
 	}
 }
 
+func TestExecOnClosedTab(t *testing.T) {
+	f := newFixture(t, store.Profile{Name: "dev"})
+	f.login()
+	f.exec("dev", "t1", "SELECT 1")
+	f.s.api.mu.Lock()
+	for _, c := range f.s.api.consoles {
+		c.closed = true // closed after a request found it
+	}
+	f.s.api.mu.Unlock()
+	if code, _, _ := f.exec("dev", "t1", "SELECT 1"); code != http.StatusConflict {
+		t.Fatalf("ran on a closed tab: %d", code)
+	}
+}
+
 func TestExecConnectFailure(t *testing.T) {
 	f := newFixture(t, store.Profile{Name: "dev"})
 	f.login()

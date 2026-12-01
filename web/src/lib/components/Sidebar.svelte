@@ -56,6 +56,7 @@
 				{#if deleting === p.name}
 					<div class="confirm" role="alert">
 						Delete <strong>{p.name}</strong> and its saved password?
+						{#if app.risky(p.name)}Its open tabs have work that will be lost.{/if}
 						<span>
 							<button class="btn danger" onclick={() => remove(p.name)}>Delete</button>
 							<button class="btn" onclick={() => (deleting = null)}>Keep</button>

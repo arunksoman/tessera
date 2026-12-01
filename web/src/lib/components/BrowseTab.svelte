@@ -57,6 +57,7 @@
 	const production = $derived(profile?.env === 'production');
 	const editableTable = $derived(!!layout && layout.key.length > 0 && !profile?.readOnly);
 	const pendingCount = $derived((void pendingVersion, pending.size));
+	$effect(() => app.setRisk(tab.id, pendingCount ? 'It has edits that were not applied.' : ''));
 	const loaded = $derived((void version, rows.length));
 	const marks = $derived(columnMarks(keys));
 	// Show each column's declared type, such as numeric(4,2) or an enum, not the wire type.

@@ -55,6 +55,7 @@ type console struct {
 	conn    *engine.Conn
 	release func()
 	last    time.Time
+	closed  bool // a request that found it before it was closed must not use it
 }
 
 type pendingPlan struct {
@@ -136,6 +137,7 @@ func (a *api) sweep(now time.Time) {
 }
 
 func (c *console) close() {
+	c.closed = true
 	c.k.Close()
 	c.release()
 }
@@ -909,6 +911,10 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.mu.Unlock()
+	if c.closed {
+		writeError(w, http.StatusConflict, "busy", "this tab was closed")
+		return
+	}
 	c.last = time.Now()
 	defer func() { c.last = time.Now() }()
 
