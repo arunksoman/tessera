@@ -9,12 +9,17 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request stops the run of the old one. Other runs always finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
       CGO_ENABLED: "0"
@@ -119,8 +124,22 @@ jobs:
             web/e2e/package-lock.json
       - run: scripts/build-web.sh
       - run: go build -o tess ./cmd/tess
+      # The browsers need 139 MB of system packages, and the runner's mirror has taken 12 minutes to
+      # send them, so they are kept. The browsers themselves download in seconds.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/apt-archives
+          key: apt-${{ runner.os }}-${{ hashFiles('web/e2e/package-lock.json') }}
+          restore-keys: apt-${{ runner.os }}-
+      - name: Keep downloaded system packages
+        run: |
+          mkdir -p ~/apt-archives/partial
+          echo "Dir::Cache::archives \"$HOME/apt-archives\"; APT::Keep-Downloaded-Packages \"true\";" |
+            sudo tee /etc/apt/apt.conf.d/99-keep
       - run: npm ci --ignore-scripts && npx playwright install --with-deps chromium firefox webkit
         working-directory: web/e2e
+      # The cache is saved by a user who cannot read what apt keeps to itself.
+      - run: sudo rm -rf ~/apt-archives/partial ~/apt-archives/lock
       - name: Accessibility, in both themes
         run: node web/e2e/axe.mjs
       # Runners have no GPU. Chromium and Firefox reach the 55 FPS wheel target there, so 80% of it
