@@ -43,6 +43,7 @@ const (
 	MFetchRequest       = "fetcher.request"
 	MSessionExecute     = "session.execute"
 	MSessionPing        = "session.ping"
+	MSessionInTx        = "session.in_tx"
 	MSessionClose       = "session.close"
 	MStreamNext         = "stream.next"
 	MStreamClose        = "stream.close"
@@ -63,6 +64,7 @@ type Facets struct {
 	Loader       bool `json:"loader,omitempty"`
 	Fetcher      bool `json:"fetcher,omitempty"`
 	Pinger       bool `json:"pinger,omitempty"`
+	TxReporter   bool `json:"tx_reporter,omitempty"`
 }
 
 type HandshakeRequest struct {
@@ -115,6 +117,10 @@ type SessionRequest struct {
 type SessionReply struct {
 	Session uint64 `json:"session"`
 	Facets  Facets `json:"facets"`
+}
+
+type InTxReply struct {
+	InTx bool `json:"in_tx"`
 }
 
 type ChildrenRequest struct {

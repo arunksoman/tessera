@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -238,6 +239,9 @@ type session struct {
 	c  *conn
 	sc *sql.Conn
 	id int64
+	// stale means the last statement did not end well, so the driver's copy of the server status,
+	// which errors do not carry, may be old.
+	stale bool
 }
 
 // Close discards the connection rather than resetting it. The driver's reset only checks that the
@@ -258,6 +262,38 @@ func (s *session) Close() error {
 	return nil
 }
 
+// InTx reads the status flags the server sends with every result.
+func (s *session) InTx(ctx context.Context) (bool, error) {
+	if s.sc == nil {
+		return false, errors.New("mysql: session closed")
+	}
+	if s.stale {
+		if err := s.sc.PingContext(ctx); err != nil { // its answer carries the flags
+			return false, err
+		}
+		s.stale = false
+	}
+	in := false
+	err := s.sc.Raw(func(dc any) (err error) {
+		in, err = inTrans(dc)
+		return err
+	})
+	return in, err
+}
+
+// inTrans reads SERVER_STATUS_IN_TRANS from the driver connection, which does not export it. MySQL
+// has no statement that says so without extra privileges. If a driver update moves the field, the
+// engine falls back to the statement's classification, and TxState in the conformance suite fails.
+func inTrans(dc any) (bool, error) {
+	v := reflect.Indirect(reflect.ValueOf(dc))
+	if v.Kind() == reflect.Struct {
+		if f := v.FieldByName("status"); f.IsValid() && f.Kind() == reflect.Uint16 {
+			return f.Uint()&1 != 0, nil
+		}
+	}
+	return false, errors.New("mysql: the driver does not say whether a transaction is open")
+}
+
 // kill stops the statement on a second connection. Cancelling a driver context only closes
 // the socket, and the server keeps working until it next writes to it.
 func (s *session) kill() {
@@ -275,6 +311,7 @@ func (s *session) Execute(ctx context.Context, req tile.Request) (tile.ResultStr
 			args[i] = a.Raw
 		}
 	}
+	s.stale = true
 	st := &stream{s: s, ctx: ctx}
 	// The driver gets a background context on purpose: its own cancel would drop the connection.
 	st.stopWatch = context.AfterFunc(ctx, func() {
@@ -383,6 +420,7 @@ func (st *stream) done() (tile.Frame, error) {
 	if closeErr != nil {
 		return tile.Frame{}, st.mapErr(closeErr)
 	}
+	st.s.stale = false
 	sum := &tile.ResultSummary{}
 	// database/sql hides affected rows behind Exec, so ask the server on the same connection.
 	if st.fields == nil {

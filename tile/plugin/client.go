@@ -175,8 +175,24 @@ func (r *remoteConn) Session(ctx context.Context, opt tile.SessionOptions) (tile
 		return nil, err
 	}
 	s := &remoteSession{c: r.c, id: reply.Session}
-	if reply.Facets.Pinger {
-		return pingSession{s}, nil
+	p, tx := pingFacet{s}, txFacet{s}
+	switch {
+	case reply.Facets.Pinger && reply.Facets.TxReporter:
+		return struct {
+			*remoteSession
+			pingFacet
+			txFacet
+		}{s, p, tx}, nil
+	case reply.Facets.Pinger:
+		return struct {
+			*remoteSession
+			pingFacet
+		}{s, p}, nil
+	case reply.Facets.TxReporter:
+		return struct {
+			*remoteSession
+			txFacet
+		}{s, tx}, nil
 	}
 	return s, nil
 }
@@ -511,10 +527,18 @@ func (s *remoteSession) Close() error {
 	return err
 }
 
-type pingSession struct{ *remoteSession }
+type pingFacet struct{ s *remoteSession }
 
-func (s pingSession) Ping(ctx context.Context) error {
-	return s.c.p.call(ctx, MSessionPing, Ref{ID: s.id}, nil)
+func (f pingFacet) Ping(ctx context.Context) error {
+	return f.s.c.p.call(ctx, MSessionPing, Ref{ID: f.s.id}, nil)
+}
+
+type txFacet struct{ s *remoteSession }
+
+func (f txFacet) InTx(ctx context.Context) (bool, error) {
+	var reply InTxReply
+	err := f.s.c.p.call(ctx, MSessionInTx, Ref{ID: f.s.id}, &reply)
+	return reply.InTx, err
 }
 
 // remoteStream checks the plugin keeps the frame order and shape the engine relies on.

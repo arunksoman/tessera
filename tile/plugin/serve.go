@@ -174,6 +174,21 @@ func (s *server) handle(ctx context.Context, method string, raw json.RawMessage)
 			return nil, p.Ping(ctx)
 		}
 		return nil, errors.New("session does not support ping")
+	case MSessionInTx:
+		ref, err := decode[Ref](raw)
+		if err != nil {
+			return nil, err
+		}
+		se, err := s.session(ref.ID)
+		if err != nil {
+			return nil, err
+		}
+		tx, ok := se.(tile.TxReporter)
+		if !ok {
+			return nil, errors.New("session does not report transactions")
+		}
+		in, err := tx.InTx(ctx)
+		return InTxReply{InTx: in}, err
 	case MSessionClose:
 		ref, err := decode[Ref](raw)
 		if err != nil {
@@ -310,7 +325,8 @@ func (s *server) handleConn(ctx context.Context, method string, raw json.RawMess
 			return nil, err
 		}
 		_, pinger := se.(tile.Pinger)
-		return SessionReply{Session: s.add(se), Facets: Facets{Pinger: pinger}}, nil
+		_, tx := se.(tile.TxReporter)
+		return SessionReply{Session: s.add(se), Facets: Facets{Pinger: pinger, TxReporter: tx}}, nil
 	case MTreeChildren:
 		req, err := decode[ChildrenRequest](raw)
 		if err != nil {

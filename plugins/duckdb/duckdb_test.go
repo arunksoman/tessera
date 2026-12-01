@@ -40,6 +40,22 @@ func harness(t *testing.T, tl tile.Tile) tiletest.Harness {
 		// Runs until interrupted.
 		SleepSQL: `SELECT count(*) FROM range(1000000000000)`,
 		ArgMark:  "$1",
+		Begin:    []string{"BEGIN", "BEGIN TRANSACTION READ ONLY"},
+		LoseTx: func(t *testing.T, c tile.Conn, s tile.Session) {
+			other, err := c.Session(context.Background(), tile.SessionOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			exec(t, s, `CREATE TABLE tt_tx (n int PRIMARY KEY)`)
+			t.Cleanup(func() { exec(t, s, `DROP TABLE tt_tx`) })
+			exec(t, s, "BEGIN")
+			exec(t, s, `INSERT INTO tt_tx VALUES (1)`)
+			exec(t, other, `INSERT INTO tt_tx VALUES (1)`)
+			if _, err := run(s, "COMMIT"); err == nil {
+				t.Fatal("the commit did not fail")
+			}
+		},
 		State: []tiletest.StateCheck{
 			{Name: "setting", Set: `SET search_path = 'pg_catalog'`, Probe: `SELECT current_setting('search_path')`},
 			{Name: "variable", Set: `SET VARIABLE tt_state = 7`, Probe: `SELECT getvariable('tt_state')`},

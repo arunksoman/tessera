@@ -240,13 +240,13 @@ func (k *Console) runAll(ctx context.Context, stmts []string, classes []tile.Cla
 		if errors.Is(err, ErrStop) {
 			err = nil
 		}
+		k.track(ctx, classes[i], err != nil)
 		if recErr := c.record(lang.Redact(stmt), classes[i], start, rows, affected, err); recErr != nil && err == nil {
 			err = fmt.Errorf("recording statement: %w", recErr)
 		}
 		if err != nil {
 			return err
 		}
-		k.track(classes[i])
 		if classes[i].Schema && c.meta != nil {
 			c.meta.Invalidate()
 		}

@@ -200,6 +200,14 @@ func (s *session) Close() error {
 	return nil
 }
 
+// InTx reads the status PostgreSQL sends after every statement. A failed transaction is still open.
+func (s *session) InTx(context.Context) (bool, error) {
+	if s.pg == nil || s.pg.IsClosed() {
+		return false, errors.New("postgres: session closed")
+	}
+	return s.pg.TxStatus() != 'I', nil
+}
+
 func (s *session) Execute(ctx context.Context, req tile.Request) (tile.ResultStream, error) {
 	args := make([][]byte, len(req.Args))
 	for i, a := range req.Args {

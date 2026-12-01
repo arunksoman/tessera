@@ -13,6 +13,9 @@ import (
 	"github.com/arunksoman/tessera/tile"
 )
 
+// txWait bounds asking a session for its transaction state, which follows a cancel too.
+const txWait = 5 * time.Second
+
 // Console is a long-lived session for one editor tab, so SET state, temporary tables, and
 // explicit transactions last between runs. It runs one script at a time.
 type Console struct {
@@ -69,9 +72,23 @@ func (k *Console) ensureSession(ctx context.Context) error {
 	return nil
 }
 
-// track follows the language's account of each statement, so it works for any language with
-// transactions, and stays off for databases without them.
-func (k *Console) track(class tile.Classification) {
+// track learns whether a transaction is open after a statement, from the session where it can
+// say, also when the statement failed or was cancelled. Otherwise it follows the language's
+// account of each statement that succeeded, so it works for any language with transactions, and
+// stays off for databases without them.
+func (k *Console) track(ctx context.Context, class tile.Classification, failed bool) {
+	if r, ok := k.sess.(tile.TxReporter); ok {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), txWait)
+		in, err := r.InTx(ctx)
+		cancel()
+		if err == nil {
+			k.inTx.Store(in)
+			return
+		}
+	}
+	if failed {
+		return
+	}
 	switch class.Tx {
 	case tile.TxBegin:
 		k.inTx.Store(true)

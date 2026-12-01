@@ -40,6 +40,16 @@ func harness(t *testing.T, tl tile.Tile) tiletest.Harness {
 		SleepSQL:       `WITH RECURSIVE g(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM g WHERE n < 1e12) SELECT count(*) FROM g`,
 		ArgMark:        "?",
 		InexactDecimal: true,
+		Begin:          []string{"BEGIN", "BEGIN DEFERRED TRANSACTION"},
+		LoseTx: func(t *testing.T, _ tile.Conn, s tile.Session) {
+			exec(t, s, `CREATE TABLE tt_tx (n int PRIMARY KEY)`)
+			t.Cleanup(func() { exec(t, s, `DROP TABLE tt_tx`) })
+			exec(t, s, `INSERT INTO tt_tx VALUES (1)`)
+			exec(t, s, "BEGIN")
+			if _, err := run(s, `INSERT OR ROLLBACK INTO tt_tx VALUES (1)`); err == nil {
+				t.Fatal("no conflict")
+			}
+		},
 		State: []tiletest.StateCheck{
 			{Name: "pragma", Set: `PRAGMA cache_size = 77`, Probe: `PRAGMA cache_size`},
 			{Name: "temporary table", Set: `CREATE TEMP TABLE tt_state AS SELECT 1 AS n`, Probe: `SELECT n FROM tt_state`},

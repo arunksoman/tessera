@@ -95,6 +95,45 @@ func TestConsoleImplicitCommitOnDDLWithoutTransactionalDDL(t *testing.T) {
 	}
 }
 
+func TestConsoleAsksTheSessionForTransactions(t *testing.T) {
+	fx := setup(t, store.Profile{})
+	in, inErr := false, error(nil)
+	fx.f.inTx = func() (bool, error) { return in, inErr }
+	k := fx.conn.NewConsole()
+	defer k.Close()
+	run := func(text string) error { return k.Run(context.Background(), text, RunOptions{}, discard) }
+
+	in = true // whatever the statement looks like
+	if err := run("SELECT 1"); err != nil || !k.InTx() {
+		t.Fatalf("err = %v, InTx = %v", err, k.InTx())
+	}
+	// A statement that fails can end the transaction, as a deadlock does.
+	in, fx.f.failOn = false, "UPDATE"
+	if err := run("UPDATE t SET a=1 WHERE b=2"); err == nil || k.InTx() {
+		t.Fatalf("err = %v, InTx = %v", err, k.InTx())
+	}
+	// A cancelled run still learns the state.
+	in, fx.f.blockAfterBatch = true, true
+	ctx, cancel := context.WithCancel(context.Background())
+	err := k.Run(ctx, "SELECT 1", RunOptions{}, func(_ int, f tile.Frame) error {
+		if f.Batch != nil {
+			cancel()
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || !k.InTx() {
+		t.Fatalf("err = %v, InTx = %v", err, k.InTx())
+	}
+	// A session that cannot say leaves it to the language.
+	fx.f.blockAfterBatch, inErr = false, errors.New("cannot say")
+	if err := run("ROLLBACK"); err != nil || k.InTx() {
+		t.Fatalf("err = %v, InTx = %v", err, k.InTx())
+	}
+	if err := run("BEGIN"); err != nil || !k.InTx() {
+		t.Fatalf("err = %v, InTx = %v", err, k.InTx())
+	}
+}
+
 func TestConsoleIsGated(t *testing.T) {
 	fx := setup(t, store.Profile{ReadOnly: true})
 	k := fx.conn.NewConsole()

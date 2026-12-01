@@ -25,6 +25,7 @@ type fakeTile struct {
 	closedConn      int
 	opens           int
 	pingErr         error
+	inTx            func() (bool, error) // when set, sessions are TxReporters
 	affected        *int64
 	lang            tile.Language // sqlish.Postgres when nil
 	tree            tile.ObjectTree
@@ -58,7 +59,19 @@ func (c fakeConn) Language() tile.Language {
 }
 func (c fakeConn) Session(_ context.Context, opt tile.SessionOptions) (tile.Session, error) {
 	c.f.readOnly = append(c.f.readOnly, opt.ReadOnly)
+	if c.f.inTx != nil {
+		return reportingSession{fakeSession{c.f}}, nil
+	}
 	return fakeSession{c.f}, nil
+}
+
+type reportingSession struct{ fakeSession }
+
+func (s reportingSession) InTx(ctx context.Context) (bool, error) {
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	return s.f.inTx()
 }
 
 type fakeSession struct{ f *fakeTile }
