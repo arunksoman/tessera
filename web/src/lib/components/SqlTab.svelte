@@ -39,11 +39,11 @@
 	let split = $state(45);
 	let editor: Editor;
 	let exportMenu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
-	// Statements the server numbers before the user's own, such as the BEGIN of manual commit.
-	let shift = 0;
 	// The script the results came from, as it was sent.
 	let sent = '';
 	let held = 0;
+	// Whether the response of the last run came through to its end.
+	let ended = false;
 	onDestroy(() => {
 		controller?.abort();
 		hold(tab.id, 0);
@@ -65,13 +65,6 @@
 	}
 
 	function onEvent(e: ExecEvent) {
-		if (e.t !== 'end') {
-			e = { ...e, stmt: e.stmt - shift };
-			if (e.stmt < 0) {
-				if (e.t === 'error') error = e.error;
-				return;
-			}
-		}
 		switch (e.t) {
 			case 'schema': {
 				const r = result(e.stmt);
@@ -109,18 +102,27 @@
 				break;
 			}
 			case 'end':
+				ended = true;
 				inTx = !!e.inTx;
 				if (e.ddl) app.refreshTree(tab.profile);
 				break;
 		}
 	}
 
+	/** Learns the transaction state when a response was cut short, after a cancel for example. */
+	async function settle() {
+		try {
+			inTx = (await api.tabState(tab.profile, tab.id)).inTx;
+		} catch {
+			// the server is out of reach: what was last known stands
+		}
+	}
+
 	async function run(text: string, confirm: string[] = []) {
 		if (running || !text.trim()) return;
-		// In manual commit, open a transaction first. Same line, so error line numbers still match.
-		shift = tab.manual && !inTx ? 1 : 0;
-		sent = shift ? `${beginStatement(dialect)}; ${text}` : text;
+		sent = text;
 		running = true;
+		ended = false;
 		error = '';
 		results = [];
 		rowStore.clear();
@@ -131,7 +133,7 @@
 		const tick = setInterval(() => (elapsed = performance.now() - started), 100);
 		controller = new AbortController();
 		try {
-			await api.exec(tab.profile, tab.id, sent, confirm, room(tab.id), onEvent, controller.signal);
+			await api.exec(tab.profile, tab.id, sent, { confirm, budget: room(tab.id), begin: tab.manual ? beginStatement(dialect) : undefined }, onEvent, controller.signal);
 		} catch (e) {
 			if (e instanceof ApiError && e.code === 'confirm' && e.prompts.length) {
 				prompts = { text, list: e.prompts };
@@ -142,6 +144,7 @@
 			} else {
 				error = (e as Error).message;
 			}
+			if (!ended && !(e instanceof ApiError)) await settle();
 		} finally {
 			clearInterval(tick);
 			elapsed = performance.now() - started;
@@ -156,15 +159,23 @@
 		running = true;
 		controller = new AbortController();
 		let failed = false;
+		ended = false;
+		// The server may have ended the session meanwhile, and a COMMIT in a new one would succeed.
+		await settle();
+		if (!inTx) {
+			app.notify('This transaction had already ended and was rolled back.', 'error');
+			running = false;
+			controller = null;
+			return;
+		}
 		try {
 			await api.exec(
 				tab.profile,
 				tab.id,
 				stmt,
-				[],
-				room(tab.id),
+				{ budget: room(tab.id) },
 				(e) => {
-					if (e.t === 'end') inTx = !!e.inTx;
+					if (e.t === 'end') onEvent(e);
 					if (e.t === 'error') {
 						failed = true;
 						app.notify(e.error, 'error');
@@ -175,6 +186,7 @@
 			if (!failed) app.notify(stmt === 'COMMIT' ? 'Committed.' : 'Rolled back.');
 		} catch (e) {
 			app.notify((e as Error).message, 'error');
+			if (!ended && !(e instanceof ApiError)) await settle();
 		} finally {
 			running = false;
 			controller = null;
@@ -201,7 +213,7 @@
 	/** Runs a truncated result's statement again and streams every row to a file. */
 	async function downloadAll(r: Result, format: ExportFormat) {
 		try {
-			save(await api.statementExportURL(tab.profile, sent, r.stmt + shift, format, `${fileName(r)}-full`), '');
+			save(await api.statementExportURL(tab.profile, sent, r.stmt, format, `${fileName(r)}-full`), '');
 			app.notify('Running the query again: your browser saves the file as it streams.');
 		} catch (e) {
 			app.notify((e as Error).message, 'error');

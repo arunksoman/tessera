@@ -23,11 +23,11 @@ const server = (port, tls) => ['--host', '127.0.0.1', '--port', port, '--user', 
 // an integer past JavaScript's safe range that the database keeps exactly.
 const recursive = (from) => `WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM g WHERE n < ${from}) `;
 const databases = {
-  pg: { failedCommit: true, tile: 'postgres', args: server('55418', 'disable'), txDDL: true, returning: true, many: 'SELECT n FROM generate_series(1, 60000) g(n)' },
-  mysql: { tile: 'mysql', args: server('53384', 'DISABLED'), txDDL: false,
+  pg: { slow: 'SELECT pg_sleep(60)', failedCommit: true, tile: 'postgres', args: server('55418', 'disable'), txDDL: true, returning: true, many: 'SELECT n FROM generate_series(1, 60000) g(n)' },
+  mysql: { slow: 'SELECT SLEEP(60)', tile: 'mysql', args: server('53384', 'DISABLED'), txDDL: false,
     many: `${recursive(300)}SELECT a.n FROM g a, (SELECT n FROM g WHERE n <= 200) b` },
-  mariadb: { tile: 'mysql', args: server('53114', 'DISABLED'), txDDL: false, returning: true, many: 'SELECT seq AS n FROM seq_1_to_60000' },
-  sqlite: { tile: 'sqlite', args: ['--set', `path=${path.join(dir, 'sqltab.db')}`, '--set', 'create=true'], txDDL: true,
+  mariadb: { slow: 'SELECT SLEEP(60)', tile: 'mysql', args: server('53114', 'DISABLED'), txDDL: false, returning: true, many: 'SELECT seq AS n FROM seq_1_to_60000' },
+  sqlite: { slow: `${recursive(1e12)}SELECT count(*) FROM g`, tile: 'sqlite', args: ['--set', `path=${path.join(dir, 'sqltab.db')}`, '--set', 'create=true'], txDDL: true,
     big: '9223372036854775807', returning: true, many: `${recursive(60000)}SELECT n FROM g` }
 };
 const env = { ...process.env, TESSERA_CONFIG_DIR: dir, TESSERA_PASSPHRASE: 'sqltab-check-only' };
@@ -178,6 +178,24 @@ async function check(page, name, db, step) {
     await txOpen.waitFor({ state: 'detached' });
     await page.getByRole('radio', { name: 'Auto commit' }).click();
     if ((await probe()) !== '17') throw new Error('committed row missing');
+  });
+  await step('manual commit: cancel keeps the transaction', async () => {
+    await run('DELETE FROM sqltab_probe WHERE n > 0');
+    await page.getByRole('radio', { name: 'Manual commit' }).click();
+    await setSQL(`INSERT INTO sqltab_probe VALUES (1); ${db.slow}`);
+    await page.keyboard.press('Control+Enter');
+    // The INSERT has run once its result shows.
+    await page.waitForFunction(() => /1 affected/.test(document.querySelector('.rtab')?.textContent ?? ''), null, { timeout: 10000 });
+    await page.getByRole('button', { name: /Cancel/ }).click();
+    await page.waitForFunction(() => !document.querySelector('.btn.danger'), null, { timeout: 10000 });
+    await txOpen.waitFor({ timeout: 5000 });
+    // A second BEGIN would commit the cancelled run's INSERT on MySQL and MariaDB.
+    if (name !== 'pg') await run('INSERT INTO sqltab_probe VALUES (2)'); // PostgreSQL refuses: the cancel failed it
+    await page.getByRole('button', { name: 'Rollback' }).click();
+    await txOpen.waitFor({ state: 'detached' });
+    await page.getByRole('radio', { name: 'Auto commit' }).click();
+    const p = await probe();
+    if (p !== '7') throw new Error(`the cancelled run's work was committed (${p})`);
   });
   await step('failed transaction cannot commit', async () => {
     if (!db.failedCommit) return;

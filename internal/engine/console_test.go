@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +132,48 @@ func TestConsoleAsksTheSessionForTransactions(t *testing.T) {
 	}
 	if err := run("BEGIN"); err != nil || !k.InTx() {
 		t.Fatalf("err = %v, InTx = %v", err, k.InTx())
+	}
+}
+
+func TestConsoleBeginsOnlyOutsideATransaction(t *testing.T) {
+	fx := setup(t, store.Profile{})
+	k := fx.conn.NewConsole()
+	defer k.Close()
+	var stmts []int
+	run := func(text string) error {
+		return k.Run(context.Background(), text, RunOptions{Begin: "BEGIN"}, func(i int, f tile.Frame) error {
+			if f.Done != nil {
+				stmts = append(stmts, i)
+			}
+			return nil
+		})
+	}
+	for _, text := range []string{"SELECT 1", "SELECT 2", "COMMIT", "SELECT 3"} {
+		if err := run(text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Join(fx.f.executed, ";"); got != "BEGIN;SELECT 1;SELECT 2;COMMIT;BEGIN;SELECT 3" {
+		t.Fatal(got)
+	}
+	if !slices.Equal(stmts, []int{0, 0, 0, 0}) {
+		t.Fatalf("the sink saw statements %v, want only the script's own", stmts)
+	}
+
+	// A refused script opens nothing, and Begin cannot run anything else.
+	k2 := fx.conn.NewConsole()
+	defer k2.Close()
+	n := len(fx.f.executed)
+	if err := k2.Run(context.Background(), "DROP TABLE t", RunOptions{Begin: "BEGIN"}, discard); !errors.Is(err, ErrNeedsConfirm) {
+		t.Fatalf("err = %v", err)
+	}
+	for _, bad := range []string{"DROP TABLE t", "BEGIN; DROP TABLE t", "SELECT 1", "COMMIT"} {
+		if err := k2.Run(context.Background(), "SELECT 1", RunOptions{Begin: bad, Confirm: always(true)}, discard); err == nil {
+			t.Fatalf("Begin ran %q", bad)
+		}
+	}
+	if len(fx.f.executed) != n {
+		t.Fatalf("executed %q", fx.f.executed[n:])
 	}
 }
 

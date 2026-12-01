@@ -46,8 +46,24 @@ func (k *Console) Run(ctx context.Context, text string, opt RunOptions, sink Sin
 	if err != nil || len(stmts) == 0 {
 		return err
 	}
+	var begin []string
+	var beginClass []tile.Classification
+	if opt.Begin != "" {
+		begin, beginClass, err = k.c.prepare(opt.Begin, opt.Confirm)
+		if err != nil {
+			return err
+		}
+		if len(begin) != 1 || beginClass[0].Tx != tile.TxBegin {
+			return errors.New("not a statement that opens a transaction")
+		}
+	}
 	if err := k.ensureSession(ctx); err != nil {
 		return err
+	}
+	if opt.Begin != "" && !k.InTx() {
+		if err := k.runAll(ctx, begin, beginClass, RunOptions{}, func(int, tile.Frame) error { return nil }); err != nil {
+			return err
+		}
 	}
 	return k.runAll(ctx, stmts, classes, opt, sink)
 }
