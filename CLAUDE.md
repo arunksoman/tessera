@@ -101,5 +101,5 @@ Dependencies point one way: `cmd/tess` → `internal/cli` → `internal/tui` →
 - **Connection settings are built field by field,** never from user-supplied connection strings. `postgres.parseKeys` is an allowlist, and passwords stay out of parsed strings so they cannot appear in errors.
 - **TLS verifies by default,** set explicitly in each tile, because PostgreSQL's driver default of `prefer` can silently fall back to plaintext.
 - **The engine never matches statement verbs.** Transaction state and schema changes come from `Classification.Tx` and `Classification.Schema`, which each tile's language sets, so non-SQL languages work. Browse paging goes through `engine.PageQuery` and `engine.MorePages`, because a cursor-paged store can return a short page while more remain.
-- **Sessions reset state on close,** so read-only mode and `SET` values cannot leak to the next user of a pooled connection.
+- **Sessions reset state on close,** so read-only mode and `SET` values cannot leak to the next user of a pooled connection. MySQL, SQLite, and DuckDB discard the connection; the MySQL driver's reset clears nothing.
 - **Edits are guarded and planned.** `Plan` has no side effects, and `Conn.Apply` checks the plan hash, so the text previewed is the text run. A row-count mismatch rolls back and reports a conflict.

@@ -52,6 +52,7 @@ Not tested: `PREFERRED` falling back to a server without TLS, encrypted client k
 - **Designer:** columns (including `auto_increment` and other attributes, kept when a column is restated), indexes including full-text, foreign keys, and triggers. MySQL commits each DDL statement on its own, so the preview warns that a structure change is not atomic.
 - **Cancel:** `KILL QUERY` on a second connection. Closing the client socket is not enough on MySQL: the statement would keep running.
 - **Read-only:** sessions set `SET SESSION TRANSACTION READ ONLY`.
+- **Sessions** are discarded when they close rather than reset, so `sql_mode`, `FOREIGN_KEY_CHECKS`, `USE`, user variables, temporary tables, and `GET_LOCK` never reach the next session. Each SQL tab and each page of a browsed table connects anew, which takes a few milliseconds on a local server.
 - **Scripts:** `DELIMITER` lines work as in the `mysql` client, for procedure and trigger bodies.
 
 ## Hardening

@@ -83,6 +83,34 @@ func TestTLSModesAgainstSelfSignedServer(t *testing.T) {
 	}
 }
 
+// BenchmarkSession is what a browse page costs besides its query: a read-only session of its own.
+func BenchmarkSession(b *testing.B) {
+	for name, port := range map[string]string{"mysql84": "53384", "mariadb114": "53114"} {
+		for _, mode := range []string{"DISABLED", "REQUIRED"} {
+			if name == "mariadb114" && mode == "REQUIRED" {
+				continue // no certificate
+			}
+			b.Run(name+"/"+mode, func(b *testing.B) {
+				env := tile.Env{Secret: func(context.Context, string) ([]byte, error) { return []byte("tessera_dev"), nil }}
+				c, err := Tile{}.Open(context.Background(), tile.ConnConfig{Values: map[string]string{
+					"host": "127.0.0.1", "port": port, "user": "tessera", "database": "tessera_test", "tlsmode": mode,
+				}}, env)
+				if err != nil {
+					b.Fatal(err)
+				}
+				defer c.Close()
+				for b.Loop() {
+					s, err := c.Session(context.Background(), tile.SessionOptions{ReadOnly: true})
+					if err != nil {
+						b.Fatal(err)
+					}
+					s.Close()
+				}
+			})
+		}
+	}
+}
+
 func harness(port string) tiletest.Harness { return harnessFor(Tile{}, port) }
 
 func harnessFor(tl tile.Tile, port string) tiletest.Harness {
@@ -110,6 +138,15 @@ func harnessFor(tl tile.Tile, port string) tiletest.Harness {
 		SleepSQL: `SELECT SLEEP(30)`,
 		RunningSQL: func(marker string) string {
 			return fmt.Sprintf(`SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE '%s%%' AND ID <> CONNECTION_ID()`, marker)
+		},
+		State: []tiletest.StateCheck{
+			{Name: "sql_mode", Set: `SET sql_mode = 'ANSI_QUOTES'`, Probe: `SELECT @@sql_mode`},
+			{Name: "foreign keys", Set: `SET FOREIGN_KEY_CHECKS = 0`, Probe: `SELECT @@foreign_key_checks`},
+			{Name: "autocommit", Set: `SET autocommit = 0`, Probe: `SELECT @@autocommit`},
+			{Name: "database", Set: `USE information_schema`, Probe: `SELECT DATABASE()`},
+			{Name: "user variable", Set: `SET @tt_state = 7`, Probe: `SELECT @tt_state`},
+			{Name: "temporary table", Set: `CREATE TEMPORARY TABLE tt_state AS SELECT 1 AS n`, Probe: `SELECT n FROM tt_state`},
+			{Name: "lock", Set: `DO GET_LOCK('tt_state', 0)`, Probe: `SELECT IS_USED_LOCK('tt_state') IS NOT NULL`},
 		},
 		Design: &tiletest.Design{
 			IntType:       "int",

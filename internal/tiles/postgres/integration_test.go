@@ -60,6 +60,14 @@ func harnessFor(tl tile.Tile, port string) tiletest.Harness {
 		RunningSQL: func(marker string) string {
 			return fmt.Sprintf(`SELECT count(*) FROM pg_stat_activity WHERE state = 'active' AND query LIKE '%s%%' AND pid <> pg_backend_pid()`, marker)
 		},
+		State: []tiletest.StateCheck{
+			{Name: "setting", Set: `SET search_path = pg_catalog`, Probe: `SHOW search_path`},
+			{Name: "access mode", Set: `SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY`, Probe: `SHOW default_transaction_read_only`},
+			{Name: "temporary table", Set: `CREATE TEMP TABLE tt_state AS SELECT 1 AS n`, Probe: `SELECT n FROM tt_state`},
+			{Name: "prepared statement", Set: `PREPARE tt_state AS SELECT 1`, Probe: `SELECT count(*) FROM pg_prepared_statements WHERE name = 'tt_state'`},
+			{Name: "lock", Set: `SELECT pg_advisory_lock(424242)`, Probe: `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 424242`},
+			{Name: "role", Set: `SET ROLE pg_read_all_stats`, Probe: `SELECT current_user`},
+		},
 		Design: &tiletest.Design{
 			IntType:       "integer",
 			TriggerAction: "EXECUTE FUNCTION tt_upper_name()",

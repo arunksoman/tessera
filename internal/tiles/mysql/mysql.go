@@ -230,19 +230,19 @@ func (c *conn) Session(ctx context.Context, opt tile.SessionOptions) (tile.Sessi
 			sc.Close()
 			return nil, err
 		}
-		s.readOnly = true
 	}
 	return s, nil
 }
 
 type session struct {
-	c        *conn
-	sc       *sql.Conn
-	id       int64
-	readOnly bool
+	c  *conn
+	sc *sql.Conn
+	id int64
 }
 
-// Close resets the session, so its state cannot leak to the next user of the connection.
+// Close discards the connection rather than resetting it. The driver's reset only checks that the
+// socket is alive, so settings, the current database, variables, temporary tables, and locks would
+// all reach the next user of the connection.
 func (s *session) Close() error {
 	if s.sc == nil {
 		return nil
@@ -251,17 +251,11 @@ func (s *session) Close() error {
 	s.sc = nil
 	ctx, cancel := context.WithTimeout(context.Background(), killWait)
 	defer cancel()
-	// ResetSession on next use clears variables and temp tables, not the access mode set above,
-	// so restore that here and discard the connection if it cannot be restored.
-	if s.readOnly {
-		if _, err := sc.ExecContext(ctx, `SET SESSION TRANSACTION READ WRITE`); err != nil {
-			sc.Raw(func(any) error { return driver.ErrInvalidConn })
-		}
-	}
-	if _, err := sc.ExecContext(ctx, `ROLLBACK`); err != nil {
-		sc.Raw(func(any) error { return driver.ErrInvalidConn })
-	}
-	return sc.Close()
+	// The server ends the transaction of a closed connection too, but a moment later.
+	sc.ExecContext(ctx, `ROLLBACK`)
+	// A bad connection is closed and released, rather than returned to the pool.
+	sc.Raw(func(any) error { return sqldriver.ErrBadConn })
+	return nil
 }
 
 // kill stops the statement on a second connection. Cancelling a driver context only closes
