@@ -109,6 +109,7 @@ Design section 3. Built before the contract is frozen, so plugins built now may 
 - [x] Connection manager: multiple simultaneous connections, open-connection cap, idle close
 - [x] Sessions pinned to one connection, with state reset on close
 - [x] Long-lived sessions for console tabs, with explicit transactions
+- [x] Transaction state from the session (`TxReporter`), across the plugin protocol and in the conformance suite
 - [x] Session state that cannot reach the next session, for every tile, in the conformance suite
 - [x] Executor with `context` cancel and timeouts
 - [ ] Encrypted result spool (deferred until random access to larger results is needed): size cap, random page reads, delete on close, sweep at startup

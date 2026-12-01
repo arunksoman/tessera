@@ -84,7 +84,7 @@ A type assertion cannot cross a process, so the plugin reports its optional inte
 |---|---|
 | `handshake` reply | `config_warner` |
 | `tile.open` reply | `tree`, `tree_keys`, `tree_design`, `browser`, `editor`, `explainer`, `loader`, `fetcher` |
-| `conn.session` reply | `pinger` |
+| `conn.session` reply | `pinger`, `tx_reporter` |
 
 The host only calls methods of facets you reported.
 
@@ -120,6 +120,7 @@ Connection-level requests carry `conn`, the handle from `tile.open`.
 | `fetcher.request` | `{conn, text}`, the handle as `text` | `Request` |
 | `session.execute` | `{session, request: {text, args}}` | `{stream}` |
 | `session.ping` | `{id}` | none |
+| `session.in_tx` | `{id}` | `{in_tx}` |
 | `session.close` | `{id}` | none |
 | `stream.next` | `{id}` | `Frame`, or error code `eof` after the last |
 | `stream.close` | `{id}` | none |

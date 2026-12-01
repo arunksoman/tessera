@@ -504,6 +504,10 @@ func classifyOne(toks []token) tile.Classification {
 	if !slices.Contains(readVerbs, verb) && !isTxControl(toks) {
 		c.Risk, c.Reason = tile.RiskWrite, verb+" is not known to be read-only"
 	}
+	if c.Tx == tile.TxBegin && hasWord(toks, "WRITE") {
+		// It would lift the read-only mode the server enforces for the session.
+		c.Risk, c.Reason = tile.RiskWrite, "READ WRITE allows writes"
+	}
 
 	// Writes can sit inside CTEs and EXPLAIN ANALYZE, so scan every word.
 	for i, t := range toks {
@@ -554,17 +558,54 @@ func isTxControl(toks []token) bool {
 		return false
 	}
 	switch toks[0].upper {
-	case "BEGIN", "COMMIT", "END", "ROLLBACK":
-	case "START":
-		if len(toks) < 2 || toks[1].upper != "TRANSACTION" {
-			return false
+	case "BEGIN":
+		if txModes(toks[1:]) {
+			return true
 		}
+	case "COMMIT", "END", "ROLLBACK", "ABORT":
+	case "START":
+		return len(toks) > 1 && toks[1].upper == "TRANSACTION" && txModes(toks[1:])
 	default:
 		return false
 	}
 	return !slices.ContainsFunc(toks[1:], func(t token) bool {
 		return t.kind != tokWord || !slices.Contains(txWords, t.upper)
 	})
+}
+
+// txModeForms are the options of BEGIN and START TRANSACTION, of every dialect.
+var txModeForms = [][]string{
+	{"ISOLATION", "LEVEL", "SERIALIZABLE"},
+	{"ISOLATION", "LEVEL", "REPEATABLE", "READ"},
+	{"ISOLATION", "LEVEL", "READ", "COMMITTED"},
+	{"ISOLATION", "LEVEL", "READ", "UNCOMMITTED"},
+	{"READ", "ONLY"},
+	{"READ", "WRITE"},
+	{"DEFERRABLE"},
+	{"NOT", "DEFERRABLE"},
+	{"WITH", "CONSISTENT", "SNAPSHOT"},
+}
+
+// txModes reports whether the tokens after BEGIN or START are only transaction options, matched
+// whole, so no other statement can follow them unseen.
+func txModes(toks []token) bool {
+	if len(toks) > 0 && (toks[0].upper == "TRANSACTION" || toks[0].upper == "WORK") {
+		toks = toks[1:]
+	}
+next:
+	for first := true; len(toks) > 0; first = false {
+		if !first && toks[0].comma {
+			toks = toks[1:]
+		}
+		for _, form := range txModeForms {
+			if len(toks) >= len(form) && slices.EqualFunc(toks[:len(form)], form, func(t token, w string) bool { return t.kind == tokWord && t.upper == w }) {
+				toks = toks[len(form):]
+				continue next
+			}
+		}
+		return false
+	}
+	return true
 }
 
 // DEFERRED, IMMEDIATE, and EXCLUSIVE are SQLite's locking modes for BEGIN.

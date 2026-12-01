@@ -241,6 +241,16 @@ func TestClassifyEffects(t *testing.T) {
 		{Postgres, "INSERT INTO t VALUES (1)", tile.TxNone, false},
 		{Postgres, "SELECT 1; CREATE INDEX i ON t (a)", tile.TxNone, true},
 		{SQLite, "BEGIN EXCLUSIVE", tile.TxBegin, false},
+		{Postgres, "BEGIN ISOLATION LEVEL SERIALIZABLE", tile.TxBegin, false},
+		{Postgres, "begin work isolation level repeatable read, read only, not deferrable", tile.TxBegin, false},
+		{Postgres, "START TRANSACTION READ WRITE", tile.TxBegin, false},
+		{MySQL, "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY", tile.TxBegin, false},
+		{DuckDB, "BEGIN TRANSACTION READ ONLY", tile.TxBegin, false},
+		{Postgres, "ABORT", tile.TxEnd, false},
+		{Postgres, "ABORT TRANSACTION AND CHAIN", tile.TxBegin, false},
+		{MySQL, "BEGIN NOT ATOMIC DELETE FROM t; END", tile.TxNone, false},
+		{Postgres, "BEGIN READ ONLY DELETE FROM t", tile.TxNone, false},
+		{Postgres, "COMMIT READ ONLY", tile.TxNone, false},
 		{SQLite, "END TRANSACTION", tile.TxEnd, false},
 		{SQLite, "CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT 1; END", tile.TxNone, true},
 	}
@@ -248,6 +258,28 @@ func TestClassifyEffects(t *testing.T) {
 		got := c.d.Classify(c.in)
 		if got.Tx != c.tx || got.Schema != c.schema {
 			t.Errorf("%q: tx %v schema %v, want tx %v schema %v", c.in, got.Tx, got.Schema, c.tx, c.schema)
+		}
+	}
+}
+
+// TestClassifyTxAccess checks that a read-only profile allows transactions, except one that asks
+// the server to lift the session's own read-only mode.
+func TestClassifyTxAccess(t *testing.T) {
+	for in, readOnly := range map[string]bool{
+		"BEGIN READ ONLY": true,
+		"START TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ ONLY": true,
+		"BEGIN ISOLATION LEVEL READ UNCOMMITTED":                    true,
+		"ABORT":                                                     true,
+		"BEGIN READ WRITE":                                          false,
+		"START TRANSACTION READ ONLY, READ WRITE":                   false,
+		"BEGIN READ":                                                false,
+		"BEGIN NOT ATOMIC DELETE FROM t":                            false,
+		"BEGIN READ ONLY DELETE FROM t":                             false,
+		"ABORT DELETE FROM t":                                       false,
+		"START TRANSACTION, DELETE FROM t":                          false,
+	} {
+		if got := Postgres.Classify(in); got.ReadOnly != readOnly {
+			t.Errorf("%q: %+v, want read-only %v", in, got, readOnly)
 		}
 	}
 }

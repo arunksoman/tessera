@@ -190,6 +190,39 @@ func (s *session) enter(ctx context.Context, text string, tx tile.TxEffect) (str
 	}, nil
 }
 
+// InTx compares transaction ids: outside a transaction, every statement has its own.
+func (s *session) InTx(ctx context.Context) (bool, error) {
+	if s.sc == nil {
+		return false, errors.New("duckdb: session closed")
+	}
+	if s.readOnly && s.txid == 0 {
+		return false, nil
+	}
+	first := s.txid
+	if !s.readOnly {
+		id, err := s.currentTx(ctx)
+		if err != nil {
+			return failedTx(err)
+		}
+		first = id
+	}
+	id, err := s.currentTx(ctx)
+	if err != nil {
+		return failedTx(err)
+	}
+	return id == first, nil
+}
+
+// failedTx reads an error from asking for the transaction: one that has failed is open until it is
+// rolled back, and refuses everything else.
+func failedTx(err error) (bool, error) {
+	var de *duckdb.Error
+	if errors.As(err, &de) && de.Type == duckdb.ErrorTypeTransaction {
+		return true, nil
+	}
+	return false, err
+}
+
 // Close discards the connection rather than resetting it: temporary tables, attached databases,
 // and settings all live on it, and opening a new one costs little in process.
 func (s *session) Close() error {

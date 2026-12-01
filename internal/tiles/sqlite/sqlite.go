@@ -182,6 +182,22 @@ func (s *session) Ping(ctx context.Context) error {
 	return s.sc.PingContext(ctx)
 }
 
+// InTx asks by opening a transaction, which SQLite refuses inside another. The driver keeps
+// SQLite's autocommit flag to itself. A plain BEGIN takes no lock.
+func (s *session) InTx(ctx context.Context) (bool, error) {
+	if s.sc == nil {
+		return false, errors.New("sqlite: session closed")
+	}
+	if _, err := s.sc.ExecContext(ctx, "BEGIN"); err != nil {
+		if strings.Contains(err.Error(), "within a transaction") {
+			return true, nil
+		}
+		return false, err
+	}
+	_, err := s.sc.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+	return false, err
+}
+
 // bind passes values as text, so SQLite's column affinity converts them as it would a literal,
 // and a guard comparing a column's text matches. Only bytes stay blobs.
 func bind(vs []tile.Value) []any {

@@ -44,6 +44,12 @@ type Harness struct {
 	// State lists ways a statement changes its session, to check that none reaches the next one.
 	// Nil skips that.
 	State []StateCheck
+	// Begin lists statements that open a transaction. Nil skips the transaction tests, for stores
+	// without BEGIN, COMMIT, and ROLLBACK.
+	Begin []string
+	// LoseTx opens a transaction in s and has the server end it with an error, as a deadlock or a
+	// failed COMMIT does. Nil skips that test.
+	LoseTx func(t *testing.T, c tile.Conn, s tile.Session)
 	// Design sets up the structure tests. Nil skips them, for stores without a Designer.
 	Design *Design
 }
@@ -67,6 +73,7 @@ func Run(t *testing.T, h Harness) {
 	t.Run("ReadOnlySession", func(t *testing.T) { testReadOnly(t, h) })
 	t.Run("SessionState", func(t *testing.T) { testSessionPooled(t, h) })
 	t.Run("SessionStateEnds", func(t *testing.T) { testSessionState(t, h) })
+	t.Run("TxState", func(t *testing.T) { testTxState(t, h) })
 	t.Run("TreePaging", func(t *testing.T) { testTreePaging(t, h) })
 	t.Run("Describe", func(t *testing.T) { testDescribe(t, h) })
 	t.Run("TreeRoutines", func(t *testing.T) { testTreeRoutines(t, h) })
@@ -454,6 +461,78 @@ func testSessionState(t *testing.T, h Harness) {
 			t.Fatalf("after %q the next session sees %s, want %s", sc.Set, got, before)
 		})
 	}
+}
+
+// testTxState checks that a session says truly whether a transaction is open.
+func testTxState(t *testing.T, h Harness) {
+	c := h.Open(t)
+	if _, ok := session(t, c, tile.SessionOptions{}).(tile.TxReporter); !ok || len(h.Begin) == 0 {
+		t.Skip("no TxReporter facet, or no transactions")
+	}
+	want := func(t *testing.T, s tile.Session, after string, open bool) {
+		t.Helper()
+		in, err := s.(tile.TxReporter).InTx(context.Background())
+		if err != nil || in != open {
+			t.Fatalf("after %s: in transaction = %v, err = %v", after, in, err)
+		}
+	}
+	for _, opt := range []tile.SessionOptions{{}, {ReadOnly: true}} {
+		for _, begin := range h.Begin {
+			s := session(t, c, opt)
+			want(t, s, "opening a session", false)
+			mustCollect(t, s, begin)
+			want(t, s, begin, true)
+			mustCollect(t, s, `SELECT 1`)
+			want(t, s, "a read", true)
+			if _, err := collect(context.Background(), s, tile.Request{Text: `SELEC nonsense`}); err == nil {
+				t.Fatal("want an error")
+			}
+			want(t, s, "a failed statement", true)
+			mustCollect(t, s, `ROLLBACK`)
+			want(t, s, "ROLLBACK", false)
+			mustCollect(t, s, `SELECT 1`)
+			want(t, s, "a read", false)
+			mustCollect(t, s, begin)
+			mustCollect(t, s, `COMMIT`)
+			want(t, s, "COMMIT", false)
+			s.Close()
+		}
+	}
+	t.Run("Cancel", func(t *testing.T) {
+		s := session(t, c, tile.SessionOptions{})
+		mustCollect(t, s, h.Begin[0])
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		if _, err := collect(ctx, s, tile.Request{Text: h.SleepSQL}); err == nil {
+			t.Fatal("want an error from cancelling")
+		}
+		want(t, s, "a cancelled statement", true)
+		mustCollect(t, s, `ROLLBACK`)
+		want(t, s, "ROLLBACK", false)
+	})
+	t.Run("EarlyClose", func(t *testing.T) {
+		s := session(t, c, tile.SessionOptions{})
+		mustCollect(t, s, h.Begin[0])
+		st, err := s.Execute(context.Background(), tile.Request{Text: h.ManyRowsSQL(1_000_000)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Next(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		st.Close()
+		want(t, s, "closing a result early", true)
+		mustCollect(t, s, `ROLLBACK`)
+		want(t, s, "ROLLBACK", false)
+	})
+	t.Run("Lost", func(t *testing.T) {
+		if h.LoseTx == nil {
+			t.Skip("no LoseTx")
+		}
+		s := session(t, c, tile.SessionOptions{})
+		h.LoseTx(t, c, s)
+		want(t, s, "the server ended the transaction", false)
+	})
 }
 
 func testTreePaging(t *testing.T, h Harness) {

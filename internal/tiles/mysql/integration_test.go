@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/arunksoman/tessera/tile"
 	"github.com/arunksoman/tessera/tile/tiletest"
@@ -148,6 +149,34 @@ func harnessFor(tl tile.Tile, port string) tiletest.Harness {
 			{Name: "temporary table", Set: `CREATE TEMPORARY TABLE tt_state AS SELECT 1 AS n`, Probe: `SELECT n FROM tt_state`},
 			{Name: "lock", Set: `DO GET_LOCK('tt_state', 0)`, Probe: `SELECT IS_USED_LOCK('tt_state') IS NOT NULL`},
 		},
+		Begin: []string{"BEGIN", "START TRANSACTION READ ONLY", "START TRANSACTION WITH CONSISTENT SNAPSHOT"},
+		// A deadlock, which the transaction that changed fewer rows loses.
+		LoseTx: func(t *testing.T, c tile.Conn, s tile.Session) {
+			other, err := c.Session(context.Background(), tile.SessionOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			exec(t, s, `DROP TABLE IF EXISTS tt_tx`)
+			exec(t, s, `CREATE TABLE tt_tx (id int PRIMARY KEY, n int)`)
+			t.Cleanup(func() { exec(t, s, `DROP TABLE tt_tx`) })
+			exec(t, s, `INSERT INTO tt_tx VALUES (1, 0), (2, 0)`)
+			exec(t, s, "BEGIN")
+			exec(t, other, "BEGIN")
+			exec(t, s, `UPDATE tt_tx SET n = 1 WHERE id = 1`)
+			exec(t, other, `INSERT INTO tt_tx WITH RECURSIVE g(n) AS (SELECT 100 UNION ALL SELECT n + 1 FROM g WHERE n < 600) SELECT n, 0 FROM g`)
+			exec(t, other, `UPDATE tt_tx SET n = 2 WHERE id = 2`)
+			waiting := make(chan error, 1)
+			go func() { waiting <- execErr(other, `UPDATE tt_tx SET n = 2 WHERE id = 1`) }()
+			time.Sleep(300 * time.Millisecond)
+			if execErr(s, `UPDATE tt_tx SET n = 1 WHERE id = 2`) == nil {
+				t.Fatal("no deadlock")
+			}
+			if err := <-waiting; err != nil {
+				t.Fatal(err)
+			}
+			exec(t, other, "ROLLBACK")
+		},
 		Design: &tiletest.Design{
 			IntType:       "int",
 			TriggerAction: "SET NEW.name = UPPER(NEW.name)",
@@ -176,19 +205,22 @@ func harnessFor(tl tile.Tile, port string) tiletest.Harness {
 
 func exec(t *testing.T, s tile.Session, text string) {
 	t.Helper()
+	if err := execErr(s, text); err != nil {
+		t.Fatalf("%s: %v", text, err)
+	}
+}
+
+func execErr(s tile.Session, text string) error {
 	ctx := context.Background()
 	st, err := s.Execute(ctx, tile.Request{Text: text})
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	defer st.Close()
 	for {
 		f, err := st.Next(ctx)
-		if err != nil {
-			t.Fatalf("%s: %v", text, err)
-		}
-		if f.Done != nil {
-			return
+		if err != nil || f.Done != nil {
+			return err
 		}
 	}
 }

@@ -68,6 +68,17 @@ func harnessFor(tl tile.Tile, port string) tiletest.Harness {
 			{Name: "lock", Set: `SELECT pg_advisory_lock(424242)`, Probe: `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 424242`},
 			{Name: "role", Set: `SET ROLE pg_read_all_stats`, Probe: `SELECT current_user`},
 		},
+		Begin: []string{"BEGIN", "BEGIN ISOLATION LEVEL SERIALIZABLE", "START TRANSACTION READ ONLY"},
+		LoseTx: func(t *testing.T, c tile.Conn, s tile.Session) {
+			exec(t, s, `DROP TABLE IF EXISTS tt_tx`)
+			exec(t, s, `CREATE TABLE tt_tx (n int UNIQUE DEFERRABLE INITIALLY DEFERRED)`)
+			t.Cleanup(func() { exec(t, s, `DROP TABLE tt_tx`) })
+			exec(t, s, "BEGIN")
+			exec(t, s, `INSERT INTO tt_tx VALUES (1), (1)`)
+			if execErr(s, "COMMIT") == nil {
+				t.Fatal("the commit did not fail")
+			}
+		},
 		Design: &tiletest.Design{
 			IntType:       "integer",
 			TriggerAction: "EXECUTE FUNCTION tt_upper_name()",
@@ -99,19 +110,22 @@ func harnessFor(tl tile.Tile, port string) tiletest.Harness {
 
 func exec(t *testing.T, s tile.Session, text string) {
 	t.Helper()
+	if err := execErr(s, text); err != nil {
+		t.Fatalf("%s: %v", text, err)
+	}
+}
+
+func execErr(s tile.Session, text string) error {
 	ctx := context.Background()
 	st, err := s.Execute(ctx, tile.Request{Text: text})
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	defer st.Close()
 	for {
 		f, err := st.Next(ctx)
-		if err != nil {
-			t.Fatalf("%s: %v", text, err)
-		}
-		if f.Done != nil {
-			return
+		if err != nil || f.Done != nil {
+			return err
 		}
 	}
 }

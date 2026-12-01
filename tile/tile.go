@@ -442,6 +442,14 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
+// TxReporter is an optional Session facet for stores that know whether the session has an open
+// transaction, including one that has failed and waits for a rollback. It is asked between
+// statements, also after one that failed or was cancelled, and must not change the session.
+// Without it, the host follows Classification.Tx, which misses a transaction the server ends.
+type TxReporter interface {
+	InTx(ctx context.Context) (bool, error)
+}
+
 // Browser is an optional Conn facet for paging through one object's records.
 type Browser interface {
 	Layout(ctx context.Context, ref ObjectRef) (Layout, error)

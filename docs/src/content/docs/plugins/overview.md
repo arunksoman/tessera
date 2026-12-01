@@ -58,6 +58,7 @@ A **tile** has a manifest and opens **connections**. A connection opens **sessio
 | `Designer` (tree facet) | | The structure designer and create scripts |
 | `Explainer` (conn facet) | | Explain in the TUI |
 | `Pinger` (session facet) | | Health checks on long-lived sessions |
+| `TxReporter` (session facet) | | A transaction state that is true after errors and cancels too |
 | `ConfigWarner` (tile facet) | | Warnings for weak settings, such as TLS off |
 
 Optional features are separate interfaces, called **facets**. Implement the ones your database can do; front-ends hide what is missing. See [The tile contract](/plugins/contract/) for every type.
