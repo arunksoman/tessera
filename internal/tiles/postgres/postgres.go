@@ -216,11 +216,16 @@ func (s *session) Execute(ctx context.Context, req tile.Request) (tile.ResultStr
 		}
 	}
 	// ExecParams is the extended protocol, so one Request is always exactly one statement.
-	return &stream{ctx: ctx, pg: s.pg, rr: s.pg.ExecParams(ctx, req.Text, args, nil, nil, nil)}, nil
+	return &stream{ctx: ctx, text: req.Text, pg: s.pg, rr: s.pg.ExecParams(ctx, req.Text, args, nil, nil, nil)}, nil
 }
+
+// errRolledBack is the answer to COMMIT in a transaction that has failed. PostgreSQL rolls it back
+// and reports no error, only the tag ROLLBACK.
+var errRolledBack = errors.New("not committed: an earlier statement in this transaction failed, so it was rolled back")
 
 type stream struct {
 	ctx      context.Context
+	text     string
 	pg       *pgconn.PgConn
 	rr       *pgconn.ResultReader
 	fields   []tile.Field
@@ -277,6 +282,12 @@ func (st *stream) done() (tile.Frame, error) {
 			return tile.Frame{}, fmt.Errorf("%w: %v", cause, err)
 		}
 		return tile.Frame{}, err
+	}
+	if tag.String() == "ROLLBACK" {
+		switch sqlish.Postgres.Classify(st.text).Verb {
+		case "COMMIT", "END", "PREPARE":
+			return tile.Frame{}, errRolledBack
+		}
 	}
 	s := &tile.ResultSummary{Tag: tag.String()}
 	if tag.Insert() || tag.Update() || tag.Delete() {

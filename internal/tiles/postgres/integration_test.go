@@ -4,8 +4,10 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/arunksoman/tessera/tile"
@@ -126,6 +128,41 @@ func execErr(s tile.Session, text string) error {
 		f, err := st.Next(ctx)
 		if err != nil || f.Done != nil {
 			return err
+		}
+	}
+}
+
+// A failed transaction can only roll back: PostgreSQL answers COMMIT with the tag ROLLBACK.
+func TestCommitOfFailedTransaction(t *testing.T) {
+	servers := map[string]string{"pg18": "55418"}
+	if os.Getenv("TESSERA_TEST_MATRIX") != "" {
+		servers["pg14"] = "55414"
+	}
+	for name, port := range servers {
+		for _, commit := range []string{"COMMIT", "end work", "COMMIT AND CHAIN", "PREPARE TRANSACTION 'tt_tx'"} {
+			t.Run(name+"/"+commit, func(t *testing.T) {
+				s, err := harness(port).Open(t).Session(context.Background(), tile.SessionOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer s.Close()
+				exec(t, s, "BEGIN")
+				if execErr(s, "SELECT 1 / 0") == nil {
+					t.Fatal("want an error")
+				}
+				if err := execErr(s, commit); !errors.Is(err, errRolledBack) {
+					t.Fatalf("%s of a failed transaction: %v", commit, err)
+				}
+				in, err := s.(tile.TxReporter).InTx(context.Background())
+				if err != nil || in != strings.Contains(commit, "CHAIN") {
+					t.Fatalf("in transaction = %v, err = %v", in, err)
+				}
+				exec(t, s, "ROLLBACK")
+				exec(t, s, "BEGIN")
+				exec(t, s, "ROLLBACK")
+				exec(t, s, "BEGIN")
+				exec(t, s, "COMMIT")
+			})
 		}
 	}
 }

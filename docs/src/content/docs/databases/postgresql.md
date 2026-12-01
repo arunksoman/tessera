@@ -55,6 +55,7 @@ Not tested: encrypted client keys, LDAP, PAM, RADIUS, GSSAPI, and cloud login to
 - **Designer:** columns, indexes, foreign keys, and triggers. DDL runs inside the transaction, so a failed change leaves nothing behind.
 - **Cancel:** a server-side cancel request, so `Esc` or `Ctrl+C` stops the query on the server.
 - **Read-only:** sessions set `SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY`.
+- **Failed transactions** can only roll back. PostgreSQL answers `COMMIT` with a rollback and no error; tess reports it as an error, so it never looks committed.
 - **Explain:** `EXPLAIN` as text or JSON in the TUI.
 - **Language:** the lexer understands dollar-quoted bodies, nested block comments, and quoted identifiers, so scripts split correctly and a function body between `$$` marks stays one statement.
 - **Values:** `numeric`, `bigint`, and the rest stay exact; arrays and JSON come back as text.
