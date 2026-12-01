@@ -80,6 +80,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/conns/{name}/value", s.value)
 	mux.HandleFunc("GET /api/conns/{name}/value", s.valueDownload)
 	mux.HandleFunc("POST /api/conns/{name}/exec", s.exec)
+	mux.HandleFunc("GET /api/conns/{name}/tabs/{tab}", s.tabState)
 	mux.HandleFunc("DELETE /api/conns/{name}/tabs/{tab}", s.closeTab)
 	mux.HandleFunc("POST /api/conns/{name}/plan", s.plan)
 	mux.HandleFunc("POST /api/conns/{name}/apply", s.apply)
@@ -819,6 +820,28 @@ func (a *api) console(r *http.Request, tab string) (*console, error) {
 	return c, nil
 }
 
+// tabState says whether the tab has a transaction open. After a cancel, whose response is lost, it
+// waits for the cancelled script to stop.
+func (s *Server) tabState(w http.ResponseWriter, r *http.Request) {
+	a := s.api
+	a.mu.Lock()
+	c := a.consoles[sessionOf(r)+"\x00"+r.PathValue("name")+"\x00"+r.PathValue("tab")]
+	a.mu.Unlock()
+	inTx := false
+	if c != nil {
+		for !c.mu.TryLock() {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+		inTx = c.k.InTx()
+		c.mu.Unlock()
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"inTx": inTx})
+}
+
 func (s *Server) closeTab(w http.ResponseWriter, r *http.Request) {
 	a := s.api
 	key := sessionOf(r) + "\x00" + r.PathValue("name") + "\x00" + r.PathValue("tab")
@@ -864,6 +887,8 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 		Tab     string   `json:"tab"`
 		SQL     string   `json:"sql"`
 		Confirm []string `json:"confirm"`
+		// Begin, if set, opens a transaction first when the tab has none, for manual commit.
+		Begin string `json:"begin"`
 		// Budget, if set, is the bytes the browser still has room for across its tabs.
 		Budget int `json:"budget"`
 	}
@@ -919,7 +944,7 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 	}
 	budget, at := engine.NewBudget(s.maxRows, maxBytes), -1
 	confirm := func(p engine.Prompt) bool { return slices.Contains(in.Confirm, p.Statement) }
-	err = c.k.Run(r.Context(), in.SQL, engine.RunOptions{Confirm: confirm, Preview: true, OnStop: func(stmt int, finishing bool) {
+	err = c.k.Run(r.Context(), in.SQL, engine.RunOptions{Confirm: confirm, Preview: true, Begin: in.Begin, OnStop: func(stmt int, finishing bool) {
 		send(execEventJSON{T: "truncated", Stmt: stmt, Affected: int64(budget.Rows()), Finishing: finishing})
 	}}, func(stmt int, f tile.Frame) error {
 		at = stmt

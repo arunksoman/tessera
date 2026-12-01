@@ -172,6 +172,9 @@ type RunOptions struct {
 	Confirm Confirm
 	// Preview shortens large values, for a result shown rather than written out.
 	Preview bool
+	// Begin, if set, is the statement that opens a transaction. A Console runs it first when none is
+	// open, and the sink does not see it.
+	Begin string
 	// OnStop, if set, hears about a Sink's ErrStop. With finishing false the statement is
 	// cancelled. With finishing true it runs to its end while its rows are discarded, because
 	// cancelling it could undo a write or abort the open transaction; the sink still gets

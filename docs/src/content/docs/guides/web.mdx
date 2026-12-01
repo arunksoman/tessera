@@ -89,7 +89,7 @@ Use `Cmd` in place of `Ctrl` on macOS. An empty tab shows this list.
 
 **Transactions.** *Auto commit* commits each statement. Switch to *Manual commit* to open a transaction: the tab then shows *transaction open* with **Commit** and **Rollback** buttons, and your statements stay uncommitted until you choose. On MySQL and MariaDB, DDL statements such as `CREATE TABLE` commit an open transaction by themselves, as they do in every client.
 
-**Failed transactions.** On PostgreSQL a failed statement fails the whole transaction: it can only roll back, and **Commit** reports that it did.
+**Cancel in a transaction** stops the statement and leaves the transaction open, so commit or roll back what ran before it. On PostgreSQL a cancelled or failed statement fails the whole transaction: it can only roll back, and **Commit** reports that it did. The badge shows what the server says, so it also goes away when a deadlock ends the transaction.
 
 **Safety.** Statements that need confirmation open a dialog before anything runs. See [Safety](/guides/safety/).
 

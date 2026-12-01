@@ -255,23 +255,27 @@ export const api = {
 			credentials: 'same-origin'
 		}).then((res) => (res.ok ? res.json() : fail(res)));
 	},
+	/** Whether the tab has a transaction open, once a script that was cancelled has stopped. */
+	tabState: (profile: string, tab: string) => call<{ inTx: boolean }>('GET', `${conn(profile)}/tabs/${encodeURIComponent(tab)}`),
 	closeTab: (profile: string, tab: string) =>
 		call<void>('DELETE', `${conn(profile)}/tabs/${encodeURIComponent(tab)}`).catch(() => {}),
 
-	/** Streams a script's results. Aborting the signal cancels the statement on the server. */
+	/**
+	 * Streams a script's results. Aborting the signal cancels the statement on the server. With
+	 * begin, the server first runs it if the tab has no transaction open.
+	 */
 	async exec(
 		profile: string,
 		tab: string,
 		sql: string,
-		confirm: string[],
-		budget: number,
+		opts: { confirm?: string[]; budget: number; begin?: string },
 		onEvent: (e: ExecEvent) => void,
 		signal: AbortSignal
 	): Promise<void> {
 		const res = await fetch(`${conn(profile)}/exec`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ tab, sql, confirm, budget }),
+			body: JSON.stringify({ tab, sql, ...opts }),
 			signal,
 			credentials: 'same-origin'
 		});

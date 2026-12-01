@@ -502,6 +502,57 @@ func TestExecConsoleKeepsTransaction(t *testing.T) {
 	}
 }
 
+func TestExecManualCommitAfterCancel(t *testing.T) {
+	f := newFixture(t, store.Profile{Name: "dev"})
+	f.login()
+	inTx := func(tab string) bool {
+		var out struct {
+			InTx bool `json:"inTx"`
+		}
+		if code := f.call("GET", "/api/conns/dev/tabs/"+tab, nil, &out); code != 200 {
+			t.Fatalf("tab state: %d", code)
+		}
+		return out.InTx
+	}
+	if inTx("t1") {
+		t.Fatal("a tab that never ran has a transaction")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		f.s.Handler().ServeHTTP(httptest.NewRecorder(), f.request(ctx, "POST", "/api/conns/dev/exec",
+			map[string]any{"tab": "t1", "sql": "INSERT INTO items VALUES (1); SELECT SLEEP(100)", "begin": "BEGIN"}))
+		close(done)
+	}()
+	for !f.db.ran("SLEEP") {
+		time.Sleep(5 * time.Millisecond)
+	}
+	// The state is asked for before the cancel has reached the server.
+	time.AfterFunc(100*time.Millisecond, cancel)
+	if !inTx("t1") {
+		t.Fatal("the cancel hid the open transaction")
+	}
+	<-done
+	_, evs, _ := f.execWith("dev", map[string]any{"tab": "t1", "sql": "SELECT 1", "begin": "BEGIN"})
+	if last := evs[len(evs)-1]; !last.InTx {
+		t.Fatalf("%+v", last)
+	}
+	if evs[0].Stmt != 0 {
+		t.Fatalf("BEGIN took a statement number: %+v", evs)
+	}
+	f.db.mu.Lock()
+	defer f.db.mu.Unlock()
+	begins := 0
+	for _, s := range f.db.executed {
+		if s == "BEGIN" {
+			begins++
+		}
+	}
+	if begins != 1 {
+		t.Fatalf("BEGIN ran %d times, and a second one commits on MySQL", begins)
+	}
+}
+
 func TestExecConnectFailure(t *testing.T) {
 	f := newFixture(t, store.Profile{Name: "dev"})
 	f.login()
