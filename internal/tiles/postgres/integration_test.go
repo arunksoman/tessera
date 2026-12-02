@@ -9,6 +9,9 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/arunksoman/tessera/tile"
 	"github.com/arunksoman/tessera/tile/tiletest"
@@ -34,6 +37,41 @@ func TestConformance(t *testing.T) {
 	}
 	for name, port := range servers {
 		t.Run(name, func(t *testing.T) { tiletest.Run(t, harness(port)) })
+	}
+}
+
+// The first browse after the server drops an idle connection must succeed.
+func TestTreeRecoversAfterIdleConnectionTerminates(t *testing.T) {
+	c := harness("55418").Open(t).(*conn)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Open leaves its successfully tested connection idle in the pool.
+	if len(c.idle) != 1 {
+		t.Fatalf("expected one idle connection, got %d", len(c.idle))
+	}
+	stale := c.idle[0]
+	other, err := pgconn.ConnectConfig(ctx, c.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close(ctx)
+	results, err := other.Exec(ctx, fmt.Sprintf("SELECT pg_terminate_backend(%d, 5000)", stale.PID())).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || len(results[0].Rows) != 1 || len(results[0].Rows[0]) != 1 ||
+		string(results[0].Rows[0][0]) != "t" {
+		t.Fatal("server did not confirm termination of the idle connection")
+	}
+
+	nodes, _, err := c.Tree().Children(ctx, tile.ObjectRef{}, tile.Page{})
+	if err != nil {
+		t.Fatalf("browse after termination: %v", err)
+	}
+	if len(nodes) == 0 || !stale.IsClosed() {
+		t.Fatalf("expected browse results and a discarded connection, got %d results and closed=%t",
+			len(nodes), stale.IsClosed())
 	}
 }
 
