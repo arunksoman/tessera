@@ -24,6 +24,8 @@ type Dialect struct {
 	Escape string
 	// Column renders a field in a browse's select list. Nil quotes the field's name.
 	Column func(tile.Field) string
+	// Bytes renders binary as a literal in a script. Nil uses the family's hex form.
+	Bytes  func([]byte) string
 	Begin  string
 	Family Family
 }
@@ -230,6 +232,10 @@ func (d Dialect) update(ref tile.ObjectRef, l tile.Layout, c tile.Change) (tile.
 		write(" AND ")
 		if old := c.Old[name]; old.Kind == tile.KindNull {
 			write(d.Quote(name) + " IS NULL")
+		} else if old.Kind == tile.KindBytes {
+			// Bytes as text depend on the connection's character set, so compare them as bytes.
+			write(d.Quote(name) + " = ")
+			bind(old)
 		} else {
 			write(d.Text(d.Quote(name)) + " = ")
 			bind(old)

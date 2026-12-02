@@ -39,6 +39,9 @@ type Harness struct {
 	// CreateRoutine creates a function tt_add(a, b) returning their integer sum, in Schema.
 	// Nil skips the routine tests, for stores without routines.
 	CreateRoutine func(t *testing.T, s tile.Session)
+	// BytesType is a column type for binary values of up to 16 bytes that can be a primary key.
+	// Empty skips the binary tests.
+	BytesType string
 	// LargeType is a column type for text of any length, such as longtext. Empty means text.
 	LargeType string
 	// State lists ways a statement changes its session, to check that none reaches the next one.
@@ -85,6 +88,7 @@ func Run(t *testing.T, h Harness) {
 	t.Run("BrowseKeyless", func(t *testing.T) { testBrowseKeyless(t, h) })
 	t.Run("BrowseHostile", func(t *testing.T) { testBrowseHostile(t, h) })
 	t.Run("LargeValue", func(t *testing.T) { testLargeValue(t, h) })
+	t.Run("Bytes", func(t *testing.T) { testBytes(t, h) })
 	t.Run("PlanPurity", func(t *testing.T) { testPlanPurity(t, h) })
 	t.Run("PlanGuards", func(t *testing.T) { testPlanGuards(t, h) })
 	t.Run("Explain", func(t *testing.T) { testExplain(t, h) })

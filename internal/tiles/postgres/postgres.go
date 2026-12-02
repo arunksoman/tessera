@@ -1,13 +1,16 @@
 // Package postgres is the PostgreSQL tile, built directly on pgconn so values
-// pass through as raw text without per-value decoding.
+// pass through as raw text without per-value decoding. Only bytea is decoded, to its bytes.
 package postgres
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -211,7 +214,11 @@ func (s *session) InTx(context.Context) (bool, error) {
 func (s *session) Execute(ctx context.Context, req tile.Request) (tile.ResultStream, error) {
 	args := make([][]byte, len(req.Args))
 	for i, a := range req.Args {
-		if a.Kind != tile.KindNull {
+		switch a.Kind {
+		case tile.KindNull:
+		case tile.KindBytes:
+			args[i] = append([]byte(`\x`), hex.EncodeToString(a.Raw)...)
+		default:
 			args[i] = a.Raw
 		}
 	}
@@ -249,12 +256,12 @@ func (st *stream) Next(context.Context) (tile.Frame, error) {
 		}
 	}
 	if st.pending {
-		return st.batch(), nil
+		return st.batch()
 	}
 	return st.done()
 }
 
-func (st *stream) batch() tile.Frame {
+func (st *stream) batch() (tile.Frame, error) {
 	st.arena, st.cells = st.arena[:0], st.cells[:0]
 	rows := 0
 	for st.pending && rows < batchRows && len(st.arena) < batchBytes {
@@ -263,7 +270,14 @@ func (st *stream) batch() tile.Frame {
 			if v != nil {
 				// Earlier cells keep the old array if append reallocates, so they stay valid.
 				from := len(st.arena)
-				st.arena = append(st.arena, v...)
+				if st.fields[i].Kind == tile.KindBytes {
+					var err error
+					if st.arena, err = appendBytea(st.arena, v); err != nil {
+						return tile.Frame{}, fmt.Errorf("postgres: field %q: %w", st.fields[i].Name, err)
+					}
+				} else {
+					st.arena = append(st.arena, v...)
+				}
 				cell = tile.Value{Kind: st.fields[i].Kind, Raw: st.arena[from:len(st.arena):len(st.arena)]}
 			}
 			st.cells = append(st.cells, cell)
@@ -271,7 +285,37 @@ func (st *stream) batch() tile.Frame {
 		rows++
 		st.pending = st.rr.NextRow()
 	}
-	return tile.Frame{Batch: &tile.Batch{Rows: rows, Cells: st.cells}}
+	return tile.Frame{Batch: &tile.Batch{Rows: rows, Cells: st.cells}}, nil
+}
+
+// appendBytea decodes bytea in text format, hex or the older escape format, onto dst.
+func appendBytea(dst, text []byte) ([]byte, error) {
+	if hx, ok := bytes.CutPrefix(text, []byte(`\x`)); ok {
+		n := len(dst)
+		dst = slices.Grow(dst, len(hx)/2)[:n+len(hx)/2]
+		_, err := hex.Decode(dst[n:], hx)
+		return dst, err
+	}
+	// The escape format, after SET bytea_output = escape: \\ is a backslash, \ooo an octal byte.
+	for i := 0; i < len(text); i++ {
+		switch {
+		case text[i] != '\\':
+			dst = append(dst, text[i])
+		case i+1 < len(text) && text[i+1] == '\\':
+			dst = append(dst, '\\')
+			i++
+		case i+3 < len(text):
+			n, err := strconv.ParseUint(string(text[i+1:i+4]), 8, 8)
+			if err != nil {
+				return dst, fmt.Errorf("bad bytea escape %q", text[i:i+4])
+			}
+			dst = append(dst, byte(n))
+			i += 3
+		default:
+			return dst, errors.New("bytea ends in a backslash")
+		}
+	}
+	return dst, nil
 }
 
 func (st *stream) done() (tile.Frame, error) {
@@ -565,7 +609,11 @@ func (c *conn) Layout(ctx context.Context, ref tile.ObjectRef) (tile.Layout, err
 	}
 	l := tile.Layout{Estimate: -1}
 	for _, r := range cols {
-		l.Fields = append(l.Fields, tile.Field{Name: string(r[0]), NativeType: string(r[1])})
+		f := tile.Field{Name: string(r[0]), NativeType: string(r[1])}
+		if f.NativeType == "bytea" {
+			f.Kind = tile.KindBytes // so edits, keys, and filters bind bytes, not text
+		}
+		l.Fields = append(l.Fields, f)
 	}
 	rows, _, err := c.query(ctx, keysSQL, schema, name)
 	if err != nil {

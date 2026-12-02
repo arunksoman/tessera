@@ -49,3 +49,15 @@ func TestNewProfilesVerifyTLSByDefault(t *testing.T) {
 }
 
 var _ tile.KeyDescriber = tree{}
+
+func TestAppendBytea(t *testing.T) {
+	for _, in := range []string{`\x00ff5c27`, `\000\377\\'`} { // hex, then the escape format
+		got, err := appendBytea([]byte("keep"), []byte(in))
+		if err != nil || string(got) != "keep\x00\xff\\'" {
+			t.Errorf("%s: %q, %v", in, got, err)
+		}
+	}
+	if _, err := appendBytea(nil, []byte(`\xzz`)); err == nil {
+		t.Error("bad hex decoded")
+	}
+}

@@ -41,6 +41,7 @@ func harness(port string) tiletest.Harness { return harnessFor(Tile{}, port) }
 
 func harnessFor(tl tile.Tile, port string) tiletest.Harness {
 	return tiletest.Harness{
+		BytesType: "bytea",
 		Open: func(t *testing.T) tile.Conn {
 			t.Helper()
 			env := tile.Env{Secret: func(context.Context, string) ([]byte, error) { return []byte("tessera_dev"), nil }}
