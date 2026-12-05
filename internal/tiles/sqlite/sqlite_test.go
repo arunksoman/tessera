@@ -31,10 +31,11 @@ func TestConformanceOutOfProcess(t *testing.T) { tiletest.Run(t, harness(t, tile
 func harness(t *testing.T, tl tile.Tile) tiletest.Harness {
 	path := fixtureDB(t, "../../../test/fixtures/sqlite.sql")
 	return tiletest.Harness{
-		BytesType:  "blob",
-		NoCaseType: func(*testing.T, tile.Session) string { return "TEXT COLLATE NOCASE" },
-		Open:       func(t *testing.T) tile.Conn { return openPath(t, tl, path) },
-		Schema:     tile.ObjectRef{}.Child("schema", "main"),
+		BytesType:     "blob",
+		NoCaseType:    func(*testing.T, tile.Session) string { return "TEXT COLLATE NOCASE" },
+		Open:          func(t *testing.T) tile.Conn { return openPath(t, tl, path) },
+		Schema:        tile.ObjectRef{}.Child("schema", "main"),
+		GeneratedType: "INT GENERATED ALWAYS AS (a * 2) STORED",
 		ManyRowsSQL: func(n int) string {
 			return `WITH RECURSIVE g(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM g LIMIT ` + strconv.Itoa(n) + `) SELECT n, hex(randomblob(16)) FROM g`
 		},

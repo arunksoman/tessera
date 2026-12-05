@@ -686,7 +686,9 @@ func (c *conn) Layout(ctx context.Context, ref tile.ObjectRef) (tile.Layout, err
 	}
 	l := tile.Layout{Estimate: -1}
 	for _, r := range cols {
-		l.Fields = append(l.Fields, tile.Field{Name: r[0].String, NativeType: r[1].String, Kind: kindOf(r[1].String)})
+		// hidden is 2 for a virtual generated column and 3 for a stored one.
+		gen := r[5].String == "2" || r[5].String == "3"
+		l.Fields = append(l.Fields, tile.Field{Name: r[0].String, NativeType: r[1].String, Kind: kindOf(r[1].String), Generated: gen})
 	}
 	// A primary key identifies a record even where SQLite lets its columns hold NULL: a guard
 	// on a NULL key matches nothing, which is reported as a conflict.

@@ -294,11 +294,54 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := ref.ref()
+	// The store computes generated fields and refuses values for them, so an SQL export,
+	// which is for loading back, leaves them out.
+	var generated []string
+	if format == "sql" {
+		l, err := conn.Layout(r.Context(), target)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		generated = generatedFields(l)
+	}
 	download(w, format, ref[len(ref)-1].Name, q.Get("neutralize") != "0",
 		func(fields []string, rows [][]tile.Value) (string, error) {
+			keep := slices.IndexFunc(fields, func(f string) bool { return !slices.Contains(generated, f) }) >= 0
+			if !keep {
+				return "", errors.New("every field is generated, so an SQL export has nothing to insert")
+			}
+			if len(generated) > 0 {
+				var kept []string
+				var idx []int
+				for i, f := range fields {
+					if !slices.Contains(generated, f) {
+						kept, idx = append(kept, f), append(idx, i)
+					}
+				}
+				out := make([][]tile.Value, len(rows))
+				for r, row := range rows {
+					out[r] = make([]tile.Value, len(idx))
+					for j, i := range idx {
+						out[r][j] = row[i]
+					}
+				}
+				fields, rows = kept, out
+			}
 			return conn.InsertScript(target, fields, rows)
 		},
 		func(sink func(tile.Frame) error) error { return conn.Export(r.Context(), target, sink) })
+}
+
+// generatedFields names the fields the store computes.
+func generatedFields(l tile.Layout) []string {
+	var out []string
+	for _, f := range l.Fields {
+		if f.Generated {
+			out = append(out, f.Name)
+		}
+	}
+	return out
 }
 
 // crossSite refuses a download started by another site.
@@ -315,6 +358,7 @@ func crossSite(w http.ResponseWriter, r *http.Request) bool {
 type pendingExport struct {
 	session, profile   string
 	stmt, format, name string
+	neutralize         bool
 	created            time.Time
 }
 
@@ -325,6 +369,8 @@ func (s *Server) prepareExport(w http.ResponseWriter, r *http.Request) {
 		Stmt   int    `json:"stmt"`
 		Format string `json:"format"`
 		Name   string `json:"name"`
+		// Neutralize defaults to true; false keeps CSV text as written, to load back.
+		Neutralize *bool `json:"neutralize"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -350,7 +396,7 @@ func (s *Server) prepareExport(w http.ResponseWriter, r *http.Request) {
 	}
 	id := randomString()
 	s.api.mu.Lock()
-	s.api.exports[id] = &pendingExport{sessionOf(r), r.PathValue("name"), stmt, in.Format, cmp.Or(in.Name, "result"), time.Now()}
+	s.api.exports[id] = &pendingExport{sessionOf(r), r.PathValue("name"), stmt, in.Format, cmp.Or(in.Name, "result"), in.Neutralize == nil || *in.Neutralize, time.Now()}
 	s.api.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]string{"id": id})
 }
@@ -376,7 +422,7 @@ func (s *Server) exportStatement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	download(w, p.format, p.name, true, nil,
+	download(w, p.format, p.name, p.neutralize, nil,
 		func(sink func(tile.Frame) error) error { return conn.ExportStatement(r.Context(), p.stmt, sink) })
 }
 
@@ -490,7 +536,11 @@ func (s *Server) importRecords(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	body := http.MaxBytesReader(w, r.Body, maxImport)
+	body := bufio.NewReader(http.MaxBytesReader(w, r.Body, maxImport))
+	// Spreadsheets start a file with a byte order mark, which the readers would take as data.
+	if b, _ := body.Peek(3); string(b) == "\ufeff" {
+		body.Discard(3)
+	}
 	var rd recordReader
 	if format == "csv" {
 		rd, err = newCSVReader(body, l, q.Get("emptyNull") != "0")
@@ -501,13 +551,60 @@ func (s *Server) importRecords(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	confirmed := q.Get("confirm") == "1"
-	n, err := conn.Load(r.Context(), target, rd.fields(), rd.next, engine.RunOptions{Confirm: func(engine.Prompt) bool { return confirmed }})
+	sk, err := skipGenerated(rd, l)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]int64{"rows": n})
+	confirmed := q.Get("confirm") == "1"
+	n, err := conn.Load(r.Context(), target, sk.fields(), sk.next, engine.RunOptions{Confirm: func(engine.Prompt) bool { return confirmed }})
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Rows    int64    `json:"rows"`
+		Skipped []string `json:"skipped,omitempty"`
+	}{n, sk.skipped})
+}
+
+// skipping leaves out the fields the store computes, which an export of the same object holds
+// but an insert must not name.
+type skipping struct {
+	recordReader
+	keep    []int
+	names   []string
+	skipped []string
+}
+
+func skipGenerated(rd recordReader, l tile.Layout) (*skipping, error) {
+	gen := generatedFields(l)
+	s := &skipping{recordReader: rd}
+	for i, f := range rd.fields() {
+		if slices.Contains(gen, f) {
+			s.skipped = append(s.skipped, f)
+		} else {
+			s.keep, s.names = append(s.keep, i), append(s.names, f)
+		}
+	}
+	if len(s.keep) == 0 {
+		return nil, badf("the file holds only generated fields (%s), which the database computes", strings.Join(s.skipped, ", "))
+	}
+	return s, nil
+}
+
+func (s *skipping) fields() []string { return s.names }
+
+func (s *skipping) next() ([]tile.Value, error) {
+	row, err := s.recordReader.next()
+	if err != nil || len(s.skipped) == 0 {
+		return row, err
+	}
+	out := make([]tile.Value, len(s.keep))
+	for j, i := range s.keep {
+		out[j] = row[i]
+	}
+	return out, nil
 }
 
 type recordReader interface {
@@ -553,9 +650,6 @@ func newCSVReader(body io.Reader, l tile.Layout, emptyNull bool) (*csvReader, er
 	}
 	if err != nil {
 		return nil, badf("reading the header: %v", err)
-	}
-	if len(header) > 0 {
-		header[0] = strings.TrimPrefix(header[0], "\ufeff") // a byte order mark from spreadsheets
 	}
 	kinds, err := checkFields(l, header)
 	if err != nil {

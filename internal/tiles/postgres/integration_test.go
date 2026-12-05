@@ -46,6 +46,7 @@ func harnessFor(tl tile.Tile, port string) tiletest.Harness {
 			exec(t, s, `CREATE COLLATION IF NOT EXISTS tt_nocase (provider = icu, locale = 'und-u-ks-level1', deterministic = false)`)
 			return "text COLLATE tt_nocase"
 		},
+		GeneratedType: "INT GENERATED ALWAYS AS (a * 2) STORED",
 		Open: func(t *testing.T) tile.Conn {
 			t.Helper()
 			env := tile.Env{Secret: func(context.Context, string) ([]byte, error) { return []byte("tessera_dev"), nil }}

@@ -507,6 +507,12 @@ const (
 		FROM information_schema.COLUMNS
 		WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
 		ORDER BY ORDINAL_POSITION`
+	// EXTRA says STORED GENERATED or VIRTUAL GENERATED for a generated column, and
+	// DEFAULT_GENERATED for a default that is an expression.
+	layoutSQL = `SELECT COLUMN_NAME, COLUMN_TYPE, EXTRA LIKE '% GENERATED'
+		FROM information_schema.COLUMNS
+		WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+		ORDER BY ORDINAL_POSITION`
 	indexesSQL = `SELECT INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS COLUMNS, MIN(NON_UNIQUE) AS NON_UNIQUE
 		FROM information_schema.STATISTICS
 		WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
@@ -661,7 +667,7 @@ func (c *conn) Layout(ctx context.Context, ref tile.ObjectRef) (tile.Layout, err
 	}
 	schema, name := ref.Path[0].Name, ref.Path[1].Name
 	t := tree{c}
-	cols, err := t.section(ctx, "", columnsSQL, schema, name)
+	cols, err := t.section(ctx, "", layoutSQL, schema, name)
 	if err != nil {
 		return tile.Layout{}, err
 	}
@@ -670,7 +676,7 @@ func (c *conn) Layout(ctx context.Context, ref tile.ObjectRef) (tile.Layout, err
 	}
 	l := tile.Layout{Estimate: -1}
 	for _, r := range cols.Rows {
-		l.Fields = append(l.Fields, tile.Field{Name: string(r[0].Raw), NativeType: string(r[1].Raw), Kind: columnKind(string(r[1].Raw))})
+		l.Fields = append(l.Fields, tile.Field{Name: string(r[0].Raw), NativeType: string(r[1].Raw), Kind: columnKind(string(r[1].Raw)), Generated: string(r[2].Raw) == "1"})
 	}
 	keys, err := t.section(ctx, "", keysSQL, schema, name)
 	if err != nil {

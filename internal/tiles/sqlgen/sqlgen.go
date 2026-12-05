@@ -31,9 +31,12 @@ type Dialect struct {
 	// it sees the text the user saw. Nil, or the quoted name, selects the column itself.
 	Column func(tile.Field) string
 	// Bytes renders binary as a literal in a script. Nil uses the family's hex form.
-	Bytes  func([]byte) string
-	Begin  string
-	Family Family
+	Bytes func([]byte) string
+	// Override goes before VALUES in an insert, so loading back an export keeps values the
+	// store would otherwise assign, such as an identity column's.
+	Override string
+	Begin    string
+	Family   Family
 }
 
 type builder struct {

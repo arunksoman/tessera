@@ -338,6 +338,9 @@ type Field struct {
 	Name       string    `json:"name"`
 	NativeType string    `json:"native_type,omitempty"`
 	Kind       ValueKind `json:"kind"`
+	// Generated marks a layout field whose value the store computes, so an insert must leave
+	// it out. Result schemas leave it unset.
+	Generated bool `json:"generated,omitempty"`
 }
 
 // Batch has len(Fields)*Rows cells. Raw bytes are valid only until the next call to Next.

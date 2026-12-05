@@ -31,14 +31,16 @@ func TestRoundTripServers(t *testing.T) {
 		}
 		dropDomain()
 		t.Cleanup(dropDomain)
-		checkRoundTrip(t, f, "public", "CREATE DOMAIN rt_blob AS bytea", "CREATE TABLE rt (id int PRIMARY KEY, b rt_blob, t text, j jsonb)",
-			`INSERT INTO rt VALUES (1, '\x00ff6180', 'x', '"abc"'), (2, NULL, NULL, NULL)`)
+		// An identity column refuses values unless an insert overrides it.
+		checkRoundTrip(t, f, "public", "CREATE DOMAIN rt_blob AS bytea",
+			"CREATE TABLE rt (id int PRIMARY KEY, n int GENERATED ALWAYS AS IDENTITY, b rt_blob, t text, j jsonb, g int GENERATED ALWAYS AS (id * 2) STORED)",
+			`INSERT INTO rt (id, b, t, j) VALUES (1, '\x00ff6180', 'x', '"abc"'), (2, NULL, NULL, NULL)`)
 	})
 	for _, s := range []struct{ name, port string }{{"mysql", "53384"}, {"mariadb", "53114"}} {
 		t.Run(s.name, func(t *testing.T) {
 			f := tileFixture(t, mysql.Tile{}, store.Profile{Name: "dev", Tile: "mysql", Values: with("port", s.port, "tlsmode", "DISABLED")}, "tessera_dev", "")
-			checkRoundTrip(t, f, "tessera_test", "CREATE TABLE rt (id int PRIMARY KEY, b longblob, t text)",
-				"INSERT INTO rt VALUES (1, X'00FF6180', 'x'), (2, NULL, NULL)")
+			checkRoundTrip(t, f, "tessera_test", "CREATE TABLE rt (id int PRIMARY KEY, b longblob, t text, g int AS (id * 2) VIRTUAL)",
+				"INSERT INTO rt (id, b, t) VALUES (1, X'00FF6180', 'x'), (2, NULL, NULL)")
 		})
 	}
 }

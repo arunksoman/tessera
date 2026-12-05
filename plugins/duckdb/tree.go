@@ -70,7 +70,7 @@ const (
 			SELECT view_name, 'view' FROM duckdb_views()
 				WHERE database_name = current_database() AND schema_name = $1 AND NOT internal)
 		WHERE name > $2 ORDER BY name LIMIT $3`
-	columnsSQL = `SELECT column_name, data_type, CASE WHEN is_nullable THEN 'YES' ELSE 'NO' END, column_default
+	columnsSQL = `SELECT column_name, data_type, CASE WHEN is_nullable THEN 'YES' ELSE 'NO' END, column_default, is_generated
 		FROM duckdb_columns()
 		WHERE database_name = current_database() AND schema_name = $1 AND table_name = $2
 		ORDER BY column_index`
@@ -215,7 +215,7 @@ func (c *conn) Layout(ctx context.Context, ref tile.ObjectRef) (tile.Layout, err
 	l := tile.Layout{Estimate: -1}
 	notNull := map[string]bool{}
 	for _, r := range cols {
-		l.Fields = append(l.Fields, tile.Field{Name: str(r[0]), NativeType: str(r[1]), Kind: kindOf(str(r[1]))})
+		l.Fields = append(l.Fields, tile.Field{Name: str(r[0]), NativeType: str(r[1]), Kind: kindOf(str(r[1])), Generated: str(r[4]) == "true"})
 		notNull[str(r[0])] = str(r[2]) == "NO"
 	}
 	cs, err := t.constraints(ctx, schema, name)

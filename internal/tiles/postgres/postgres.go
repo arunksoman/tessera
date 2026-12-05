@@ -466,7 +466,8 @@ const (
 		ORDER BY a.attnum`
 	// layoutSQL gives each column's type, and the type results report for it: a domain's base type.
 	// shortcut: a domain over a domain gets KindOther; walk typbasetype if one is ever needed.
-	layoutSQL = `SELECT a.attname, format_type(a.atttypid, a.atttypmod), COALESCE(NULLIF(t.typbasetype, 0), a.atttypid)
+	layoutSQL = `SELECT a.attname, format_type(a.atttypid, a.atttypmod), COALESCE(NULLIF(t.typbasetype, 0), a.atttypid), a.attgenerated <> ''
+
 		FROM pg_attribute a
 		JOIN pg_class c ON c.oid = a.attrelid
 		JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -588,6 +589,8 @@ var dialect = sqlgen.Dialect{
 	Like:   "ILIKE",
 	Begin:  "BEGIN",
 	Family: sqlgen.FamilyPostgres,
+	// A GENERATED ALWAYS identity column refuses values without it. It changes nothing else.
+	Override: "OVERRIDING SYSTEM VALUE ",
 }
 
 const (
@@ -621,7 +624,7 @@ func (c *conn) Layout(ctx context.Context, ref tile.ObjectRef) (tile.Layout, err
 	for _, r := range cols {
 		// Kinds let edits, keys, and filters bind bytes, not text, and imports read values.
 		oid, _ := strconv.ParseUint(string(r[2]), 10, 32)
-		l.Fields = append(l.Fields, tile.Field{Name: string(r[0]), NativeType: string(r[1]), Kind: kindOf(uint32(oid))})
+		l.Fields = append(l.Fields, tile.Field{Name: string(r[0]), NativeType: string(r[1]), Kind: kindOf(uint32(oid)), Generated: string(r[3]) == "t"})
 	}
 	rows, _, err := c.query(ctx, keysSQL, schema, name)
 	if err != nil {

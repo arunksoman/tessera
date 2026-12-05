@@ -606,7 +606,7 @@ func (d Dialect) insertHead(ref tile.ObjectRef, fields []string) (string, error)
 		}
 		cols[i] = d.Quote(f)
 	}
-	return "INSERT INTO " + d.object(ref) + " (" + strings.Join(cols, ", ") + ") VALUES ", nil
+	return "INSERT INTO " + d.object(ref) + " (" + strings.Join(cols, ", ") + ") " + d.Override + "VALUES ", nil
 }
 
 var number = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$`)

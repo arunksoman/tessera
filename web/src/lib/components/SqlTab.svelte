@@ -214,9 +214,9 @@
 	}
 
 	/** Runs a truncated result's statement again and streams every row to a file. */
-	async function downloadAll(r: Result, format: ExportFormat) {
+	async function downloadAll(r: Result, format: ExportFormat, neutralize = true) {
 		try {
-			save(await api.statementExportURL(tab.profile, sent, r.stmt, format, `${fileName(r)}-full`), '');
+			save(await api.statementExportURL(tab.profile, sent, r.stmt, format, `${fileName(r)}-full`, neutralize), '');
 			app.notify('Running the query again: your browser saves the file as it streams.');
 		} catch (e) {
 			app.notify((e as Error).message, 'error');
@@ -228,11 +228,11 @@
 		if (!r?.fields || running) return;
 		e.preventDefault();
 		const f = r.fields;
-		const all = (label: string, format: ExportFormat): MenuItem => ({
+		const all = (label: string, format: ExportFormat, neutralize = true): MenuItem => ({
 			label: `All rows as ${label}`,
 			icon: 'download',
 			hint: 'runs the query again',
-			action: () => downloadAll(r, format)
+			action: () => downloadAll(r, format, neutralize)
 		});
 		const box = (e.currentTarget as HTMLElement).getBoundingClientRect();
 		// A context-menu key press has no pointer position, so it opens under the tab.
@@ -242,9 +242,13 @@
 			y: atPointer ? e.clientY : box.bottom + 2,
 			items: [
 				{ label: 'CSV', icon: 'download', hint: r.cut ? 'has previews' : 'formulas neutralized', disabled: r.cut, action: () => download(r, 'csv', 'text/csv', resultCSV(f, rowsOf(r), true)) },
+				// Kept as written, the file loads back unchanged, but a spreadsheet may run it.
+				{ label: 'CSV, formulas kept', icon: 'download', hint: r.cut ? 'has previews' : 'loads back as is', disabled: r.cut, action: () => download(r, 'csv', 'text/csv', resultCSV(f, rowsOf(r), false)) },
 				{ label: 'JSON', icon: 'download', disabled: r.cut, action: () => download(r, 'json', 'application/json', resultJSON(f, rowsOf(r))) },
 				{ label: 'JSON Lines', icon: 'download', disabled: r.cut, action: () => download(r, 'jsonl', 'application/x-ndjson', resultJSONL(f, rowsOf(r))) },
-				...(r.truncated || r.cut ? ['separator' as const, all('CSV', 'csv'), all('JSON', 'json'), all('JSON Lines', 'jsonl')] : [])
+				...(r.truncated || r.cut
+					? ['separator' as const, all('CSV', 'csv'), all('CSV, formulas kept', 'csv', false), all('JSON', 'json'), all('JSON Lines', 'jsonl')]
+					: [])
 			]
 		};
 	}
