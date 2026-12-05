@@ -307,24 +307,14 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request) {
 	}
 	download(w, format, ref[len(ref)-1].Name, q.Get("neutralize") != "0",
 		func(fields []string, rows [][]tile.Value) (string, error) {
-			keep := slices.IndexFunc(fields, func(f string) bool { return !slices.Contains(generated, f) }) >= 0
-			if !keep {
+			kept, idx, skipped := project(fields, generated)
+			if len(kept) == 0 {
 				return "", errors.New("every field is generated, so an SQL export has nothing to insert")
 			}
-			if len(generated) > 0 {
-				var kept []string
-				var idx []int
-				for i, f := range fields {
-					if !slices.Contains(generated, f) {
-						kept, idx = append(kept, f), append(idx, i)
-					}
-				}
+			if len(skipped) > 0 {
 				out := make([][]tile.Value, len(rows))
 				for r, row := range rows {
-					out[r] = make([]tile.Value, len(idx))
-					for j, i := range idx {
-						out[r][j] = row[i]
-					}
+					out[r] = pick(row, idx)
 				}
 				fields, rows = kept, out
 			}
@@ -340,6 +330,28 @@ func generatedFields(l tile.Layout) []string {
 		if f.Generated {
 			out = append(out, f.Name)
 		}
+	}
+	return out
+}
+
+// project leaves out the fields named in skip, returning the rest with their indexes in
+// fields, and the ones left out. Export and import both use it, so they skip the same fields.
+func project(fields, skip []string) (kept []string, idx []int, skipped []string) {
+	for i, f := range fields {
+		if slices.Contains(skip, f) {
+			skipped = append(skipped, f)
+		} else {
+			kept, idx = append(kept, f), append(idx, i)
+		}
+	}
+	return kept, idx, skipped
+}
+
+// pick copies the values at idx out of row.
+func pick(row []tile.Value, idx []int) []tile.Value {
+	out := make([]tile.Value, len(idx))
+	for j, i := range idx {
+		out[j] = row[i]
 	}
 	return out
 }
@@ -578,15 +590,8 @@ type skipping struct {
 }
 
 func skipGenerated(rd recordReader, l tile.Layout) (*skipping, error) {
-	gen := generatedFields(l)
 	s := &skipping{recordReader: rd}
-	for i, f := range rd.fields() {
-		if slices.Contains(gen, f) {
-			s.skipped = append(s.skipped, f)
-		} else {
-			s.keep, s.names = append(s.keep, i), append(s.names, f)
-		}
-	}
+	s.names, s.keep, s.skipped = project(rd.fields(), generatedFields(l))
 	if len(s.keep) == 0 {
 		return nil, badf("the file holds only generated fields (%s), which the database computes", strings.Join(s.skipped, ", "))
 	}
@@ -600,11 +605,7 @@ func (s *skipping) next() ([]tile.Value, error) {
 	if err != nil || len(s.skipped) == 0 {
 		return row, err
 	}
-	out := make([]tile.Value, len(s.keep))
-	for j, i := range s.keep {
-		out[j] = row[i]
-	}
-	return out, nil
+	return pick(row, s.keep), nil
 }
 
 type recordReader interface {

@@ -1,6 +1,7 @@
 package sqlgen
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -175,5 +176,10 @@ func TestPlanRefuses(t *testing.T) {
 	unknown := map[string]tile.Value{"nope": tile.Text("y")}
 	if _, err := pg.Plan(table, layout, tile.ChangeSet{Changes: []tile.Change{{Key: key, Set: unknown, Old: unknown}}}); err == nil {
 		t.Fatal("unknown field")
+	}
+	gen := tile.Layout{Fields: append(slices.Clone(layout.Fields), tile.Field{Name: "g", Generated: true}), Key: layout.Key}
+	computed := map[string]tile.Value{"g": tile.Text("1")}
+	if _, err := pg.Plan(table, gen, tile.ChangeSet{Changes: []tile.Change{{Key: key, Set: computed, Old: computed}}}); err == nil || !strings.Contains(err.Error(), `"g" is generated`) {
+		t.Fatalf("generated field: %v", err)
 	}
 }

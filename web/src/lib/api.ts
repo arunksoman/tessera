@@ -4,7 +4,8 @@
 export type Cell = string | null | { b64: string } | Cut;
 /** The start of a large value. handle fetches the whole; without one it cannot be fetched. */
 export type Cut = ({ text: string } | { b64: string }) & { size: number; handle?: string };
-export type Field = { name: string; type?: string; kind: string };
+/** generated marks a column the database computes, which cannot be edited. */
+export type Field = { name: string; type?: string; kind: string; generated?: boolean };
 export type Segment = { kind: string; name: string };
 export type Ref = Segment[];
 
