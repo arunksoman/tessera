@@ -31,7 +31,7 @@ A `SELECT` that calls a built-in function that changes state is a write too, whe
 - large objects, which can also read and write files on the server: `lo_creat`, `lo_create`, `lo_import`, `lo_export`, `lo_unlink`, `lo_put`, `lo_from_bytea`, `lowrite`, `lo_truncate`, and `lo_truncate64`
 - `dblink`, `dblink_exec`, and `dblink_send_query`, which run statements on another server
 
-tess cannot tell what a function you define does, so calling one counts as a read.
+A PostgreSQL name written with Unicode escapes, such as `U&"\0073etval"`, counts as a write, because tess cannot tell which function it names. tess cannot tell what a function you define does, so calling one counts as a read.
 
 ## What asks for confirmation
 
