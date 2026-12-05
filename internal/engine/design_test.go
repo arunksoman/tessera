@@ -211,6 +211,29 @@ func TestLoadFailureSaysWhatWasAdded(t *testing.T) {
 	}
 }
 
+// A server that refuses a batch on a table that cannot roll back may keep the records of that
+// batch before the bad one, as MySQL does on MyISAM, so the message cannot say none stayed.
+func TestLoadFailureInABatchSaysSomeOfItMayStay(t *testing.T) {
+	for _, tc := range []struct {
+		perItem bool
+		records int
+		failOn  string
+		n       int64
+		want    string
+	}{
+		{false, 700, "VALUES 200", 0, "nothing was added"},
+		{true, 300, "VALUES 300", 0, "some records of the failing batch may have been added and stay"},
+		{true, 700, "VALUES 200", 500, "at least the 500 records before the failing batch were added and stay, and some of that batch may too"},
+	} {
+		fx := setup(t, store.Profile{})
+		fx.f.perItem, fx.f.failOn = tc.perItem, tc.failOn
+		n, err := fx.conn.Load(context.Background(), fakeRef, []string{"n"}, records(tc.records), RunOptions{})
+		if n != tc.n || err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("per item %v, %d records: n = %d, err = %v, want %q", tc.perItem, tc.records, n, err, tc.want)
+		}
+	}
+}
+
 func TestLoadIsGated(t *testing.T) {
 	fx := setup(t, store.Profile{ReadOnly: true})
 	if _, err := fx.conn.Load(context.Background(), fakeRef, []string{"n"}, records(3), RunOptions{Confirm: always(true)}); !errors.Is(err, ErrReadOnly) {
