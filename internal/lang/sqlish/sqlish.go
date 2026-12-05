@@ -55,7 +55,6 @@ type token struct {
 	kind       tokenKind
 	start, end int
 	upper      string // tokWord only
-	quoted     string // tokIdent only: the name inside the quotes, upper-cased
 	paren      int    // depth of the enclosing parens
 	open       bool   // "("
 	close      bool   // ")"
@@ -77,9 +76,6 @@ func (d Dialect) lexUntil(s string, stop func(token) bool) []token {
 		t := token{kind: k, start: start, end: end, paren: depth}
 		if k == tokWord {
 			t.upper = strings.ToUpper(s[start:end])
-		}
-		if k == tokIdent && end-start >= 2 {
-			t.quoted = strings.ToUpper(s[start+1 : end-1])
 		}
 		toks = append(toks, t)
 		done = stop != nil && stop(t)
@@ -469,7 +465,7 @@ func (d Dialect) classifyPlain(stmt string) tile.Classification {
 		if len(cur) == 0 {
 			continue
 		}
-		c := classifyOne(cur)
+		c := classifyOne(stmt, cur)
 		schema := worst.Schema || c.Schema
 		if first || c.Risk > worst.Risk {
 			worst = c
@@ -505,7 +501,7 @@ var stateFuncs = []string{
 // commits implicitly where DDL is not transactional.
 var schemaVerbs = []string{"CREATE", "ALTER", "DROP", "RENAME", "TRUNCATE"}
 
-func classifyOne(toks []token) tile.Classification {
+func classifyOne(stmt string, toks []token) tile.Classification {
 	verbAt := slices.IndexFunc(toks, func(t token) bool { return t.kind == tokWord })
 	if verbAt < 0 {
 		return tile.Classification{Verb: "", Risk: tile.RiskWrite, Reason: "unrecognised statement"}
@@ -536,13 +532,15 @@ func classifyOne(toks []token) tile.Classification {
 
 	// Writes can sit inside CTEs and EXPLAIN ANALYZE, so scan every word.
 	for i, t := range toks {
-		name := t.upper
-		if t.kind == tokIdent {
-			name = t.quoted
-		}
-		// Under EXPLAIN without ANALYZE nothing is called.
-		if i+1 < len(toks) && toks[i+1].open && slices.Contains(stateFuncs, name) && (verb != "EXPLAIN" || hasWord(toks, "ANALYZE")) {
-			raise(&c, tile.RiskWrite, strings.ToLower(name)+"() changes state")
+		if i+1 < len(toks) && toks[i+1].open && (t.kind == tokWord || t.kind == tokIdent) {
+			name := t.upper
+			if t.kind == tokIdent && t.end-t.start >= 2 {
+				name = strings.ToUpper(stmt[t.start+1 : t.end-1]) // only for a call, which is rare
+			}
+			// Under EXPLAIN without ANALYZE nothing is called.
+			if slices.Contains(stateFuncs, name) && (verb != "EXPLAIN" || hasWord(toks, "ANALYZE")) {
+				raise(&c, tile.RiskWrite, strings.ToLower(name)+"() changes state")
+			}
 		}
 		if t.kind != tokWord {
 			continue
