@@ -366,8 +366,11 @@ func advanceStep(seqs map[string]string, fields []string, rows [][]tile.Value) (
 		return tile.PlanStep{}, false
 	}
 	const head = "SELECT setval(v.seq, v.m) FROM (VALUES "
+	// A role that may insert but not change the sequence still loads, leaving the sequence as it
+	// was. CASE checks the rights first, because pg_sequence_last_value fails without them.
 	const tail = `) v(seq, m) JOIN pg_sequence s ON s.seqrelid = v.seq
-	WHERE s.seqincrement > 0 AND v.m > COALESCE(pg_sequence_last_value(v.seq), s.seqstart - 1)`
+	WHERE CASE WHEN has_sequence_privilege(v.seq, 'UPDATE') AND has_sequence_privilege(v.seq, 'SELECT, USAGE')
+		THEN s.seqincrement > 0 AND v.m > COALESCE(pg_sequence_last_value(v.seq), s.seqstart - 1) ELSE false END`
 	return tile.PlanStep{
 		Request:    tile.Request{Text: head + strings.Join(values, ", ") + tail, Args: args},
 		Preview:    head + strings.Join(preview, ", ") + tail,
