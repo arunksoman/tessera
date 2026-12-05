@@ -31,6 +31,7 @@ type fakeTile struct {
 	tree            tile.ObjectTree
 	batches         int  // extra batches before Done
 	blockAfterBatch bool // Next then waits for the context
+	perItem         bool // plans are AtomicPerItem, as on a table that cannot roll back
 }
 
 func (f *fakeTile) Manifest() tile.Manifest { return tile.Manifest{ID: "fake", Name: "Fake"} }

@@ -58,6 +58,10 @@ Not tested: `PREFERRED` falling back to a server without TLS, encrypted client k
 
 Browsing shows `FLOAT` and `DOUBLE` values as the server's text for their exact value, so a `DOUBLE` shows as `1e20` or `0.1`. `FLOAT` is single precision, and the `mysql` client rounds it to six digits, which hides the value it holds: a `FLOAT` set to `0.1` shows as `0.10000000149011612`. Showing the whole value lets an edit check against it and lets pages sorted by that column continue exactly.
 
+### Tables without transactions
+
+MyISAM, Aria, MEMORY, and other engines without transactions cannot roll back. On such a table, edits and imports apply one statement at a time: the edit preview says so, and when a change conflicts or an import fails, the message says which changes or how many records before it stay applied. tess reads each table's engine, through `information_schema.ENGINES`, when it opens the table, and treats a view as unable to roll back.
+
 ## Hardening
 
 The driver is configured field by field, never from a DSN string you supply. `LOAD DATA LOCAL INFILE` is always off, so a malicious server cannot read your files; cleartext and old-style passwords are refused; and multi-statement packets are off, so tess sends one statement at a time.

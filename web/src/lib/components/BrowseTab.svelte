@@ -396,7 +396,9 @@
 		oncancel={() => (plan = null)}
 	>
 		<p>
-			This exact SQL will run{plan.atomic ? ' in one transaction; if any row changed since you read it, nothing is applied' : ''}.
+			{plan.atomic
+				? 'This exact SQL will run in one transaction; if any row changed since you read it, nothing is applied.'
+				: 'This exact SQL will run, one statement at a time: this table cannot roll back, so if a row changed since you read it, the changes before it stay applied.'}
 		</p>
 		<pre class="preview mono">{plan.steps.map((s) => s.preview + ';').join('\n')}</pre>
 		{#if applyError}<div class="error-box" role="alert">{applyError}</div>{/if}

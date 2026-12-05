@@ -158,13 +158,18 @@ func (c *Conn) Load(ctx context.Context, ref tile.ObjectRef, fields []string, ne
 	}
 	fail := func(cause error) (int64, error) {
 		if sess == nil {
-			return 0, cause
+			return 0, fmt.Errorf("%w; nothing was added", cause)
 		}
 		defer sess.Close()
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if first.Atomicity == tile.AtomicAll {
 			total = 0
+		}
+		if total == 0 {
+			cause = fmt.Errorf("%w; nothing was added", cause)
+		} else {
+			cause = fmt.Errorf("%w; the %d records before it were added and stay", cause, total)
 		}
 		return total, errors.Join(cause, control(rctx, first.Rollback))
 	}

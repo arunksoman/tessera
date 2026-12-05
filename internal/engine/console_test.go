@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,10 +23,13 @@ func (fakeConn) BrowseRequest(_ tile.ObjectRef, _ tile.Layout, q tile.BrowseQuer
 	return tile.Request{Text: "SELECT page"}, nil
 }
 
-func (fakeConn) Plan(_ tile.ObjectRef, _ tile.Layout, cs tile.ChangeSet) (tile.Plan, error) {
+func (c fakeConn) Plan(_ tile.ObjectRef, _ tile.Layout, cs tile.ChangeSet) (tile.Plan, error) {
 	p := tile.Plan{Begin: tile.Request{Text: "BEGIN"}, Commit: tile.Request{Text: "COMMIT"}, Rollback: tile.Request{Text: "ROLLBACK"}}
-	for range cs.Changes {
-		p.Steps = append(p.Steps, tile.PlanStep{Request: tile.Request{Text: "UPDATE t SET a = 1 WHERE b = 2"}, Preview: "preview", ExpectRows: 1})
+	if c.f.perItem {
+		p.Atomicity = tile.AtomicPerItem
+	}
+	for i := range cs.Changes {
+		p.Steps = append(p.Steps, tile.PlanStep{Request: tile.Request{Text: "UPDATE t SET a = 1 WHERE b = 2 -- " + strconv.Itoa(i+1)}, Preview: "preview", ExpectRows: 1})
 	}
 	return p, nil
 }
@@ -284,7 +288,7 @@ func TestApplyCommitsAndAudits(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(fx.f.executed, "; ")
-	if got != "BEGIN; UPDATE t SET a = 1 WHERE b = 2; COMMIT" {
+	if got != "BEGIN; UPDATE t SET a = 1 WHERE b = 2 -- 1; COMMIT" {
 		t.Fatalf("executed %s", got)
 	}
 	if n, err := fx.s.VerifyAudit(); err != nil || n != 1 {
@@ -313,6 +317,44 @@ func TestApplyStepFailureRollsBack(t *testing.T) {
 	}
 	if last := fx.f.executed[len(fx.f.executed)-1]; last != "ROLLBACK" {
 		t.Fatalf("executed = %q", fx.f.executed)
+	}
+}
+
+// A failure partway through a plan says what it left applied: nothing where the plan is atomic,
+// and the changes before it where each change stands alone.
+func TestApplyFailureSaysWhatWasApplied(t *testing.T) {
+	three := tile.ChangeSet{Changes: []tile.Change{{}, {}, {}}}
+	for _, tc := range []struct {
+		perItem bool
+		failOn  string
+		want    string
+	}{
+		{false, "-- 2", "nothing was applied"},
+		{true, "-- 1", "nothing was applied"},
+		{true, "-- 2", "change 1 was applied and stays"},
+		{true, "-- 3", "changes 1 to 2 were applied and stay"},
+	} {
+		fx := setup(t, store.Profile{})
+		one := int64(1)
+		fx.f.perItem, fx.f.failOn, fx.f.affected = tc.perItem, tc.failOn, &one
+		p, err := fx.conn.PlanChanges(fakeRef, tile.Layout{Key: []string{"n"}}, three)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := fx.conn.Apply(context.Background(), p, RunOptions{}); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("per item %v, failing at %q: err = %v, want %q", tc.perItem, tc.failOn, err, tc.want)
+		}
+	}
+	// A conflict says the same.
+	fx := setup(t, store.Profile{})
+	zero := int64(0)
+	fx.f.perItem, fx.f.affected = true, &zero
+	p, err := fx.conn.PlanChanges(fakeRef, tile.Layout{Key: []string{"n"}}, three)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.conn.Apply(context.Background(), p, RunOptions{}); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "nothing was applied") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
