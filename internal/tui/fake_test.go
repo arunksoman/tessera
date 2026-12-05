@@ -30,6 +30,7 @@ type fakeDB struct {
 	opens    int
 	reject   string // Open fails while the password equals this
 	conflict bool
+	nameGen  bool // the layout marks name as generated
 	password string
 	stopped  bool
 }
@@ -107,8 +108,8 @@ func (c fakeConn) Session(context.Context, tile.SessionOptions) (tile.Session, e
 	return fakeSession{c.db}, nil
 }
 
-func (fakeConn) Layout(_ context.Context, ref tile.ObjectRef) (tile.Layout, error) {
-	l := tile.Layout{Fields: []tile.Field{{Name: "id"}, {Name: "name"}}, Estimate: 1000}
+func (c fakeConn) Layout(_ context.Context, ref tile.ObjectRef) (tile.Layout, error) {
+	l := tile.Layout{Fields: []tile.Field{{Name: "id"}, {Name: "name", Generated: c.db.nameGen}}, Estimate: 1000}
 	if ref.Path[1].Name == "items" {
 		l.Key = []string{"id"}
 	} else {

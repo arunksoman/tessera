@@ -68,7 +68,10 @@ type execEvent struct {
 	DDL         bool       `json:"ddl"`
 }
 
-type fieldOut struct{ Name, Kind string }
+type fieldOut struct {
+	Name, Kind string
+	Generated  bool
+}
 
 func (f *fixture) exec(profile, tab, sql string, confirm ...string) (int, []execEvent, map[string]any) {
 	f.t.Helper()

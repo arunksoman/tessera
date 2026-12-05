@@ -214,8 +214,12 @@ func (d Dialect) update(ref tile.ObjectRef, l tile.Layout, c tile.Change) (tile.
 	}
 	names := make([]string, 0, len(c.Set))
 	for name := range c.Set {
-		if fieldIndex(l, name) < 0 {
+		i := fieldIndex(l, name)
+		if i < 0 {
 			return tile.PlanStep{}, fmt.Errorf("unknown field %q", name)
+		}
+		if l.Fields[i].Generated {
+			return tile.PlanStep{}, fmt.Errorf("%q is generated: the database computes it, so it cannot be edited", name)
 		}
 		if _, ok := c.Old[name]; !ok {
 			return tile.PlanStep{}, fmt.Errorf("no old value for %q, so the update has no guard", name)

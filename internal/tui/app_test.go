@@ -306,6 +306,19 @@ func TestUndoAndSetNull(t *testing.T) {
 	a.gone("pending")
 }
 
+func TestGeneratedCellIsNotEdited(t *testing.T) {
+	db := newFakeDB(1)
+	db.nameGen = true
+	a := connected(t, db, fakeProfile)
+	browseItems(t, a)
+	a.keys("right", "enter")
+	a.see("name is generated")
+	a.gone("Edit name")
+	a.keys("e")
+	a.see("name is generated")
+	a.gone("Edit name")
+}
+
 func TestKeylessTableIsReadOnly(t *testing.T) {
 	a := connected(t, newFakeDB(1), fakeProfile)
 	a.keys("alt+1", "enter")

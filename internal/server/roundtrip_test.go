@@ -128,6 +128,14 @@ func TestImportSkipsGeneratedFields(t *testing.T) {
 	if w := f.raw("POST", path, "text/csv", "g\n99\n"); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "generated") {
 		t.Fatalf("only generated: %d %s", w.Code, w.Body)
 	}
+	// The grid reads the mark from the browse layout to refuse editing the field.
+	var b browseOut
+	if code := f.call("POST", "/api/conns/dev/browse", map[string]any{"ref": json.RawMessage(ref), "limit": 10}, &b); code != 200 {
+		t.Fatalf("browse: %d", code)
+	}
+	if fs := b.Layout.Fields; len(fs) != 2 || fs[0].Generated || !fs[1].Generated {
+		t.Fatalf("layout fields = %+v", fs)
+	}
 }
 
 // Every CSV export can keep formulas as written, so the file loads back unchanged.

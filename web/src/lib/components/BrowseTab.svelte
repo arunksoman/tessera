@@ -218,7 +218,7 @@
 
 	function editable(r: number, c: number) {
 		if (!editableTable) return false;
-		return fields[c]?.kind !== 'bytes' && canEdit(rows[r]?.[c]);
+		return fields[c]?.kind !== 'bytes' && !shown[c]?.generated && canEdit(rows[r]?.[c]);
 	}
 
 	/** Replaces a preview with the whole value, so it edits, copies, and guards like any other. */
