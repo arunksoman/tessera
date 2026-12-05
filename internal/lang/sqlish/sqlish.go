@@ -465,7 +465,7 @@ func (d Dialect) classifyPlain(stmt string) tile.Classification {
 		if len(cur) == 0 {
 			continue
 		}
-		c := classifyOne(cur)
+		c := classifyOne(stmt, cur)
 		schema := worst.Schema || c.Schema
 		if first || c.Risk > worst.Risk {
 			worst = c
@@ -476,11 +476,32 @@ func (d Dialect) classifyPlain(stmt string) tile.Classification {
 	return worst
 }
 
+// stateFuncs are built-in functions that change state, so a SELECT calling one is not a read.
+// Functions a user defines cannot be known here; the server's read-only mode covers those, so
+// set_config, which can lift that mode, must count as a write.
+var stateFuncs = []string{
+	// Sequences, in PostgreSQL, DuckDB, and MariaDB.
+	"NEXTVAL", "SETVAL",
+	// PostgreSQL settings, server administration, and replication.
+	"SET_CONFIG", "PG_TERMINATE_BACKEND", "PG_CANCEL_BACKEND", "PG_RELOAD_CONF", "PG_ROTATE_LOGFILE",
+	"PG_SWITCH_WAL", "PG_CREATE_RESTORE_POINT", "PG_PROMOTE", "PG_CREATE_PHYSICAL_REPLICATION_SLOT",
+	"PG_CREATE_LOGICAL_REPLICATION_SLOT", "PG_DROP_REPLICATION_SLOT",
+	// Locks, which FOR UPDATE takes too.
+	"PG_ADVISORY_LOCK", "PG_ADVISORY_LOCK_SHARED", "PG_ADVISORY_XACT_LOCK", "PG_ADVISORY_XACT_LOCK_SHARED",
+	"PG_TRY_ADVISORY_LOCK", "PG_TRY_ADVISORY_LOCK_SHARED", "PG_TRY_ADVISORY_XACT_LOCK",
+	"PG_TRY_ADVISORY_XACT_LOCK_SHARED", "GET_LOCK",
+	// PostgreSQL large objects, which can also read and write files on the server.
+	"LO_CREAT", "LO_CREATE", "LO_IMPORT", "LO_EXPORT", "LO_UNLINK", "LO_PUT", "LO_FROM_BYTEA", "LOWRITE",
+	"LO_TRUNCATE", "LO_TRUNCATE64",
+	// dblink runs any statement on another server.
+	"DBLINK", "DBLINK_EXEC", "DBLINK_SEND_QUERY",
+}
+
 // schemaVerbs define objects rather than data. TRUNCATE is among them because, like DDL, it
 // commits implicitly where DDL is not transactional.
 var schemaVerbs = []string{"CREATE", "ALTER", "DROP", "RENAME", "TRUNCATE"}
 
-func classifyOne(toks []token) tile.Classification {
+func classifyOne(stmt string, toks []token) tile.Classification {
 	verbAt := slices.IndexFunc(toks, func(t token) bool { return t.kind == tokWord })
 	if verbAt < 0 {
 		return tile.Classification{Verb: "", Risk: tile.RiskWrite, Reason: "unrecognised statement"}
@@ -511,10 +532,25 @@ func classifyOne(toks []token) tile.Classification {
 
 	// Writes can sit inside CTEs and EXPLAIN ANALYZE, so scan every word.
 	for i, t := range toks {
+		if i+1 < len(toks) && toks[i+1].open && (t.kind == tokWord || t.kind == tokIdent) {
+			name := t.upper
+			if t.kind == tokIdent && t.end-t.start >= 2 {
+				name = strings.ToUpper(stmt[t.start+1 : t.end-1]) // only for a call, which is rare
+			}
+			// Under EXPLAIN without ANALYZE nothing is called.
+			if slices.Contains(stateFuncs, name) && (verb != "EXPLAIN" || hasWord(toks, "ANALYZE")) {
+				raise(&c, tile.RiskWrite, strings.ToLower(name)+"() changes state")
+			}
+		}
 		if t.kind != tokWord {
 			continue
 		}
 		switch t.upper {
+		case "NEXT":
+			// MariaDB's NEXT VALUE FOR s advances a sequence.
+			if i+2 < len(toks) && toks[i+1].upper == "VALUE" && toks[i+2].upper == "FOR" && (verb != "EXPLAIN" || hasWord(toks, "ANALYZE")) {
+				raise(&c, tile.RiskWrite, "NEXT VALUE FOR advances a sequence")
+			}
 		case "DELETE", "UPDATE":
 			if t.upper == "UPDATE" && i > 0 && toks[i-1].upper == "FOR" {
 				raise(&c, tile.RiskWrite, "FOR UPDATE takes locks")

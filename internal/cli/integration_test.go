@@ -160,6 +160,16 @@ func TestEndToEndReadOnlyProfile(t *testing.T) {
 		if r.code != exitRefused || !strings.Contains(r.err, "read-only") {
 			t.Fatalf("%+v", r)
 		}
+		// A SELECT that changes state is refused before anything runs, set_config among them,
+		// since it would lift the read-only mode the session runs in.
+		for _, stmt := range []string{
+			"SELECT nextval('customers_id_seq')",
+			"SELECT set_config('default_transaction_read_only', 'off', false); SHOW default_transaction_read_only",
+		} {
+			if r := tess("", "query", "-c", "dev", "--yes", stmt); r.code != exitRefused || !strings.Contains(r.err, "read-only") || r.stdout != "" {
+				t.Fatalf("%s: %+v", stmt, r)
+			}
+		}
 	})
 }
 

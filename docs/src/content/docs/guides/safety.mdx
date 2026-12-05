@@ -17,10 +17,21 @@ Before anything runs, tess splits the script into statements and classifies each
 | Class | Statements |
 |---|---|
 | **Read** | `SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN` (without `ANALYZE` on a write), `VALUES`, `TABLE`, `WITH` queries that only read, and plain `BEGIN`, `COMMIT`, and `ROLLBACK` |
-| **Write** | `INSERT`, `UPDATE ... WHERE`, `DELETE ... WHERE`, `MERGE`, `REPLACE`, `SELECT ... INTO`, `SELECT ... FOR UPDATE`, `CREATE`, `ALTER` without `DROP`, `GRANT`, `CALL`, and every statement tess does not recognise |
+| **Write** | `INSERT`, `UPDATE ... WHERE`, `DELETE ... WHERE`, `MERGE`, `REPLACE`, `SELECT ... INTO`, `SELECT ... FOR UPDATE`, a call to a built-in function that changes state (see below), `CREATE`, `ALTER` without `DROP`, `GRANT`, `CALL`, and every statement tess does not recognise |
 | **Destructive** | `DROP`, `TRUNCATE`, `ALTER ... DROP`, and `UPDATE` or `DELETE` without `WHERE`, including inside a CTE or `EXPLAIN ANALYZE` |
 
 Unknown statements count as writes: the classifier is default-deny. A write hidden in a CTE, such as `WITH gone AS (DELETE FROM t RETURNING *) SELECT ...`, is found, because tess scans every word, not only the first.
+
+A `SELECT` that calls a built-in function that changes state is a write too, wherever the call sits and however the name is qualified or quoted:
+
+- sequences: `nextval`, `setval`, and MariaDB's `NEXT VALUE FOR`
+- `set_config`, which could turn off the read-only mode tess sets for a session
+- server administration: `pg_terminate_backend`, `pg_cancel_backend`, `pg_reload_conf`, `pg_rotate_logfile`, `pg_switch_wal`, `pg_create_restore_point`, `pg_promote`, and the replication slot functions
+- locks: the `pg_advisory_*` and `pg_try_advisory_*` lock functions, and `GET_LOCK`
+- large objects, which can also read and write files on the server: `lo_creat`, `lo_create`, `lo_import`, `lo_export`, `lo_unlink`, `lo_put`, `lo_from_bytea`, `lowrite`, `lo_truncate`, and `lo_truncate64`
+- `dblink`, `dblink_exec`, and `dblink_send_query`, which run statements on another server
+
+tess cannot tell what a function you define does, so calling one counts as a read.
 
 ## What asks for confirmation
 
@@ -52,7 +63,7 @@ Production connections confirm every write, not only destructive ones, and the c
 `--read-only` (or *Read-only* in the web form) refuses every statement that is not a read, before it is sent. tess also asks the server to enforce it: PostgreSQL and MySQL sessions start read-only transactions, and SQLite sets `query_only`.
 
 <Aside type="caution">
-Read-only mode is a guardrail, not a security boundary. A statement can call a function that writes, and a session can turn server read-only off again. For a hard guarantee, connect as a database role that has no write privileges.
+Read-only mode is a guardrail, not a security boundary. tess refuses `SET` and `set_config`, which could turn the server's read-only mode off, but it cannot see inside a function you define: one can write, which the read-only session refuses, or call `set_config` itself and turn the mode off. For a hard guarantee, connect as a database role that has no write privileges.
 </Aside>
 
 ## Edits and structure changes
