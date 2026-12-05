@@ -66,8 +66,10 @@
 				)
 			)
 			.catch((e) => {
-				if ((e as Error).name === 'AbortError') app.notify(`Import into ${table} cancelled; nothing was added.`);
-				else app.notify(`Import into ${table} failed; nothing was added. ${(e as Error).message}`, 'error');
+				// The server's message says what stayed added, which depends on whether the table can roll back.
+				if ((e as Error).name === 'AbortError')
+					app.notify(`Import into ${table} cancelled. Nothing was added, unless the table cannot roll back, as a MyISAM table cannot.`);
+				else app.notify(`Import into ${table} failed: ${(e as Error).message}`, 'error');
 			});
 	}
 
@@ -182,7 +184,8 @@
 		{/if}
 		<p class="muted note">
 			Column names in the header or object keys must match the columns of <strong class="mono">{name}</strong>; columns left out
-			get their defaults. Rows are added in one transaction, so if any row fails, none are added. The import runs in the
+			get their defaults. Rows are added in one transaction, so if any row fails, none are added, except on a table that cannot roll
+			back, such as a MyISAM table, where the rows before the failure stay. The import runs in the
 			background and is listed at the bottom of the window until it ends.
 		</p>
 		{#if production}

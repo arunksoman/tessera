@@ -371,7 +371,7 @@ func (c *Conn) Apply(ctx context.Context, p *Pending, opt RunOptions) error {
 		start := time.Now()
 		rows, affected, err := execute(ctx, sess, st.Request, func(int, tile.Frame) error { return nil }, 0, nil)
 		if err == nil && st.ExpectRows >= 0 && affected != st.ExpectRows {
-			err = fmt.Errorf("%w: change %d matched %d rows, want %d, so the record changed since it was read; nothing was applied",
+			err = fmt.Errorf("%w: change %d matched %d rows, want %d, so the record changed since it was read",
 				ErrConflict, i+1, affected, st.ExpectRows)
 		}
 		// Plan text has placeholders, so no bound value reaches history or audit.
@@ -382,13 +382,25 @@ func (c *Conn) Apply(ctx context.Context, p *Pending, opt RunOptions) error {
 			c.meta.Invalidate()
 		}
 		if err != nil {
-			return rollback(err)
+			return rollback(applied(err, p.Plan.Atomicity, i))
 		}
 	}
 	if err := control(ctx, p.Plan.Commit); err != nil {
-		return rollback(err)
+		return rollback(applied(err, p.Plan.Atomicity, len(p.Plan.Steps)))
 	}
 	return nil
+}
+
+// applied adds to a failure what it left in place: nothing where the plan is atomic, and the
+// first n changes where each one stands alone, as on a table that cannot roll back.
+func applied(err error, a tile.Atomicity, n int) error {
+	switch {
+	case a == tile.AtomicAll || n == 0:
+		return fmt.Errorf("%w; nothing was applied", err)
+	case n == 1:
+		return fmt.Errorf("%w; change 1 was applied and stays", err)
+	}
+	return fmt.Errorf("%w; changes 1 to %d were applied and stay", err, n)
 }
 
 func planHash(p tile.Plan) string {

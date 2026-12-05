@@ -37,15 +37,19 @@ func (fakeDesigner) PlanStructure(_ tile.ObjectRef, cs []tile.StructureChange) (
 }
 
 // InsertPlan binds one value per record, so the fake session reports one record per value.
-func (fakeConn) InsertPlan(_ tile.ObjectRef, fields []string, rows [][]tile.Value) (tile.Plan, error) {
+func (c fakeConn) InsertPlan(_ tile.ObjectRef, fields []string, rows [][]tile.Value) (tile.Plan, error) {
 	var args []tile.Value
 	for _, r := range rows {
 		args = append(args, r[0])
 	}
-	return tile.Plan{
+	p := tile.Plan{
 		Begin: tile.Request{Text: "BEGIN"}, Commit: tile.Request{Text: "COMMIT"}, Rollback: tile.Request{Text: "ROLLBACK"},
 		Steps: []tile.PlanStep{{Request: tile.Request{Text: "INSERT INTO t VALUES " + strconv.Itoa(len(rows)), Args: args}, ExpectRows: int64(len(rows))}},
-	}, nil
+	}
+	if c.f.perItem {
+		p.Atomicity = tile.AtomicPerItem
+	}
+	return p, nil
 }
 
 func (fakeConn) InsertScript(tile.ObjectRef, []string, [][]tile.Value) (string, error) {
@@ -181,6 +185,29 @@ func TestLoadFailureRollsBackEverything(t *testing.T) {
 	}
 	if fx.f.closedSession != 1 {
 		t.Fatalf("closed %d sessions", fx.f.closedSession)
+	}
+}
+
+// Where batches cannot roll back, a failure reports the records already added, and they stay.
+func TestLoadFailureSaysWhatWasAdded(t *testing.T) {
+	for _, tc := range []struct {
+		perItem bool
+		n       int64
+		want    string
+	}{{false, 0, "nothing was added"}, {true, 500, "the 500 records before it were added and stay"}} {
+		fx := setup(t, store.Profile{})
+		fx.f.perItem = tc.perItem
+		i := 0
+		next := func() ([]tile.Value, error) {
+			if i++; i == 700 {
+				return nil, errors.New("bad CSV")
+			}
+			return []tile.Value{tile.Text("x")}, nil
+		}
+		n, err := fx.conn.Load(context.Background(), fakeRef, []string{"n"}, next, RunOptions{})
+		if n != tc.n || err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("per item %v: n = %d, err = %v, want %q", tc.perItem, n, err, tc.want)
+		}
 	}
 }
 

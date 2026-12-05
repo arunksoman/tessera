@@ -240,7 +240,9 @@ func (t tree) CreateScript(ctx context.Context, ref tile.ObjectRef) (string, err
 }
 
 func (c *conn) InsertPlan(ref tile.ObjectRef, fields []string, rows [][]tile.Value) (tile.Plan, error) {
-	return dialect.InsertPlan(ref, fields, rows)
+	p, err := dialect.InsertPlan(ref, fields, rows)
+	p.Atomicity = c.atomicity(ref)
+	return p, err
 }
 
 func (c *conn) InsertScript(ref tile.ObjectRef, fields []string, rows [][]tile.Value) (string, error) {

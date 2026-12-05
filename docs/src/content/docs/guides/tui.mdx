@@ -60,7 +60,7 @@ Open a table from the tree to browse it, with sorting and filtering done on the 
 
 In the edit box, `Enter` saves, `Alt+Enter` adds a line, `Ctrl+N` sets NULL, and `Esc` cancels.
 
-Edits stay pending until you press `Ctrl+S`, which previews the exact SQL. Confirm it to apply every pending edit in one transaction. If someone else changed a row since you read it, nothing is applied and you see a conflict.
+Edits stay pending until you press `Ctrl+S`, which previews the exact SQL. Confirm it to apply every pending edit in one transaction. If someone else changed a row since you read it, nothing is applied and you see a conflict. On a table that cannot roll back, such as a MyISAM table, the preview says that each change commits on its own, and a conflict says which changes before it stay.
 
 ## Tabs and connections
 
