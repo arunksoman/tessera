@@ -61,4 +61,3 @@ func TestAppendBytea(t *testing.T) {
 		t.Error("bad hex decoded")
 	}
 }
-
