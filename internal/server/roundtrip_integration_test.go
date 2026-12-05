@@ -90,3 +90,36 @@ func TestImportFailureOnMyISAMSaysSomeMayStay(t *testing.T) {
 		})
 	}
 }
+
+// Loading identity and serial values moves their sequences past them, so the next insert without
+// a value does not take one already in the table. A later load of smaller values does not move
+// the sequence back.
+func TestImportAdvancesPostgresSequences(t *testing.T) {
+	f := tileFixture(t, postgres.Tile{}, store.Profile{Name: "dev", Tile: "postgres", Values: map[string]string{
+		"host": "127.0.0.1", "user": "tessera", "database": "tessera_test", "port": "55418", "sslmode": "disable",
+	}}, "tessera_dev", "")
+	run := func(stmt string) []execEvent {
+		t.Helper()
+		code, evs, body := f.exec("dev", "rt", stmt, stmt)
+		if code != 200 || evs[len(evs)-1].T != "end" {
+			t.Fatalf("%s: %d %v %v", stmt, code, evs, body)
+		}
+		return evs
+	}
+	run("DROP TABLE IF EXISTS rt_ident")
+	t.Cleanup(func() { run("DROP TABLE IF EXISTS rt_ident") })
+	run(`CREATE TABLE rt_ident (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, "S" serial, v text)`)
+
+	ref, _ := json.Marshal([]map[string]string{{"kind": "schema", "name": "public"}, {"kind": "table", "name": "rt_ident"}})
+	load := func(csv string) {
+		t.Helper()
+		if w := f.raw("POST", "/api/conns/dev/import?ref="+url.QueryEscape(string(ref)), "text/csv", csv); w.Code != 200 {
+			t.Fatalf("import: %d %s", w.Code, w.Body)
+		}
+	}
+	load("id,S,v\n1,10,a\n3,12,b\n2,11,c\n")
+	load("id,S,v\n-4,-4,d\n")
+	if evs := run(`INSERT INTO rt_ident (v) VALUES ('next') RETURNING id, "S"`); len(evs) < 2 || len(evs[1].Rows) != 1 || fmt.Sprint(evs[1].Rows[0]) != "[4 13]" {
+		t.Fatalf("next insert: %+v, want [4 13]", evs)
+	}
+}
