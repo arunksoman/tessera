@@ -646,6 +646,15 @@ var dialect = sqlgen.Dialect{
 		}
 		return "CAST(" + quote(f.Name) + " AS VARCHAR) AS " + quote(f.Name)
 	},
+	// DuckDB reads \xHH in a blob literal as one byte each, not as PostgreSQL's one hex run.
+	Bytes: func(b []byte) string {
+		var s strings.Builder
+		s.WriteString("'")
+		for _, c := range b {
+			fmt.Fprintf(&s, `\x%02X`, c)
+		}
+		return s.String() + "'::BLOB"
+	},
 	Begin:  "BEGIN",
 	Family: sqlgen.FamilyPostgres,
 }

@@ -660,6 +660,9 @@ func (d Dialect) value(v tile.Value) string {
 			return "FALSE"
 		}
 	case tile.KindBytes:
+		if d.Bytes != nil {
+			return d.Bytes(v.Raw)
+		}
 		if d.Family != FamilyPostgres {
 			return "X'" + hex.EncodeToString(v.Raw) + "'"
 		}

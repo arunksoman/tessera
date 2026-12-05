@@ -59,5 +59,6 @@ Not tested: encrypted client keys, LDAP, PAM, RADIUS, GSSAPI, and cloud login to
 - **Explain:** `EXPLAIN` as text or JSON in the TUI.
 - **Language:** the lexer understands dollar-quoted bodies, nested block comments, and quoted identifiers, so scripts split correctly and a function body between `$$` marks stays one statement.
 - **Values:** `numeric`, `bigint`, and the rest stay exact; arrays and JSON come back as text.
+- **Binary:** `bytea` values are their bytes, not the `\x…` hex text PostgreSQL sends, so they edit, filter, and export as bytes, under either `bytea_output` setting. An SQL export writes them as `'\x…'` literals. Before v0.6.2, an SQL export of a `bytea` column held the hex text encoded a second time, so loading it stored different bytes; export those tables again.
 
 Connection settings are passed field by field through an allowlist, never as a connection string you supply, and the password is set after parsing, so it cannot appear in a parse error.
