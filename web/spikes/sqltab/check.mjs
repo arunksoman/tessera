@@ -71,7 +71,9 @@ async function check(page, name, db, step) {
   // Opens the export menu from the given control, the Export button by default, and saves label.
   const download = async (label, from = page.getByRole('button', { name: /^Export result/ }), button = 'left') => {
     await from.click({ button });
-    const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('menuitem', { name: label }).click()]);
+    // The name ends the label, so 'CSV' does not also match 'CSV, formulas kept'.
+    const name = typeof label === 'string' ? new RegExp('^' + label + '( |$)') : label;
+    const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('menuitem', { name }).click()]);
     return readFileSync(await file.path(), 'utf8');
   };
   const probe = async () => {
@@ -114,6 +116,8 @@ async function check(page, name, db, step) {
     await run(`SELECT ${big} AS big, '=1+1' AS f, NULL AS z`);
     const csv = await download('CSV');
     if (csv !== `big,f,z\r\n${big},'=1+1,\r\n`) throw new Error(`CSV: ${JSON.stringify(csv)}`);
+    const kept = await download('CSV, formulas kept');
+    if (kept !== `big,f,z\r\n${big},=1+1,\r\n`) throw new Error(`CSV, formulas kept: ${JSON.stringify(kept)}`);
     const json = await download(/^JSON$/);
     if (!json.includes(`"big":${big}`) || JSON.parse(json)[0].z !== null) throw new Error(`JSON: ${json}`);
     const lines = (await download('JSON Lines')).trim().split('\n');
@@ -136,7 +140,7 @@ async function check(page, name, db, step) {
     const csv = await download('All rows as CSV');
     const lines = csv.trim().split(/\r?\n/).length;
     if (lines !== 60001) throw new Error(`full export has ${lines} lines`);
-    const shown = await download(/^CSV/);
+    const shown = await download(/^CSV( |$)/);
     if (shown.trim().split(/\r?\n/).length !== 50001) throw new Error('plain export changed');
   });
   await step('row cap keeps a write', async () => {

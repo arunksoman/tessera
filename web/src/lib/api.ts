@@ -231,8 +231,8 @@ export const api = {
 		return `${conn(profile)}/export?${q}`;
 	},
 	/** A one-time download link that runs a statement again and streams every row. It must only read. */
-	async statementExportURL(profile: string, sql: string, stmt: number, format: ExportFormat, name: string): Promise<string> {
-		const { id } = await call<{ id: string }>('POST', `${conn(profile)}/export`, { sql, stmt, format, name });
+	async statementExportURL(profile: string, sql: string, stmt: number, format: ExportFormat, name: string, neutralize = true): Promise<string> {
+		const { id } = await call<{ id: string }>('POST', `${conn(profile)}/export`, { sql, stmt, format, name, neutralize });
 		return `${conn(profile)}/export/${id}`;
 	},
 	/** Uploads a file as it is; the server streams it into the table in one transaction where it can. */
@@ -243,7 +243,7 @@ export const api = {
 		format: ImportFormat,
 		opts: { emptyNull: boolean; confirm: boolean },
 		signal?: AbortSignal
-	): Promise<{ rows: number }> {
+	): Promise<{ rows: number; skipped?: string[] }> {
 		const q = new URLSearchParams({ ref: JSON.stringify(ref) });
 		if (!opts.emptyNull) q.set('emptyNull', '0');
 		if (opts.confirm) q.set('confirm', '1');

@@ -45,6 +45,9 @@ type Harness struct {
 	// NoCaseType returns a text column type whose collation ignores case, and maybe accents or
 	// trailing spaces, creating what it needs. Nil skips the exact guard test.
 	NoCaseType func(t *testing.T, s tile.Session) string
+	// GeneratedType is a column type computed from an integer column a, such as
+	// INT GENERATED ALWAYS AS (a * 2) STORED. Empty skips the generated field test.
+	GeneratedType string
 	// LargeType is a column type for text of any length, such as longtext. Empty means text.
 	LargeType string
 	// State lists ways a statement changes its session, to check that none reaches the next one.
@@ -93,6 +96,7 @@ func Run(t *testing.T, h Harness) {
 	t.Run("LargeValue", func(t *testing.T) { testLargeValue(t, h) })
 	t.Run("Bytes", func(t *testing.T) { testBytes(t, h) })
 	t.Run("Floats", func(t *testing.T) { testFloats(t, h) })
+	t.Run("Generated", func(t *testing.T) { testGenerated(t, h) })
 	t.Run("PlanPurity", func(t *testing.T) { testPlanPurity(t, h) })
 	t.Run("PlanGuards", func(t *testing.T) { testPlanGuards(t, h) })
 	t.Run("ExactGuard", func(t *testing.T) { testExactGuard(t, h) })

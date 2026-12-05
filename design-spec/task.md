@@ -330,6 +330,7 @@ Design sections 6 and 11. Its own module in `plugins/duckdb`, because the DuckDB
 
 - [x] Streaming CSV, JSON, and JSON Lines import in the web app, gated and in one transaction (`Loader` facet)
 - [x] Binary values round-trip through CSV, JSON, and JSON Lines export and import as base64
+- [x] Exports load back: SQL export leaves out generated columns and overrides PostgreSQL identity columns, import skips generated columns and a byte order mark, and every CSV export can keep formulas as written
 - [ ] Import in the CLI and TUI, with column mapping
 - [x] SQL export with `INSERT`
 - [ ] SQL export with `COPY`

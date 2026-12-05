@@ -119,7 +119,8 @@ func harnessFor(tl tile.Tile, port string) tiletest.Harness {
 		BytesType: "varbinary(16)",
 		// The default collations of MySQL and MariaDB ignore case and accents, and MariaDB's
 		// ignore trailing spaces too.
-		NoCaseType: func(*testing.T, tile.Session) string { return "varchar(20)" },
+		NoCaseType:    func(*testing.T, tile.Session) string { return "varchar(20)" },
+		GeneratedType: "INT GENERATED ALWAYS AS (a * 2) VIRTUAL",
 		Open: func(t *testing.T) tile.Conn {
 			t.Helper()
 			env := tile.Env{Secret: func(context.Context, string) ([]byte, error) { return []byte("tessera_dev"), nil }}

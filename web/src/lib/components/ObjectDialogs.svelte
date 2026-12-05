@@ -22,7 +22,7 @@
 		{ id: 'csv', label: 'CSV', note: 'A header row, then one line per row. NULL is an empty field.' },
 		{ id: 'json', label: 'JSON', note: 'One array of objects. Numbers stay exact.' },
 		{ id: 'jsonl', label: 'JSON Lines', note: 'One object per line, easy to stream.' },
-		{ id: 'sql', label: 'SQL', note: 'INSERT statements, 100 rows each.' }
+		{ id: 'sql', label: 'SQL', note: 'INSERT statements, 100 rows each, without generated columns.' }
 	];
 
 	function startExport() {
@@ -59,7 +59,12 @@
 			.runJob(`Importing ${f.name} into ${table}`, (signal) =>
 				api.importFile(p, ref, f, importFormat, { emptyNull, confirm: true }, signal)
 			)
-			.then((r) => app.notify(`Imported ${r.rows.toLocaleString()} row${r.rows === 1 ? '' : 's'} into ${table}.`))
+			.then((r) =>
+				app.notify(
+					`Imported ${r.rows.toLocaleString()} row${r.rows === 1 ? '' : 's'} into ${table}.` +
+						(r.skipped?.length ? ` Skipped ${r.skipped.join(', ')}, which the database computes.` : '')
+				)
+			)
 			.catch((e) => {
 				if ((e as Error).name === 'AbortError') app.notify(`Import into ${table} cancelled; nothing was added.`);
 				else app.notify(`Import into ${table} failed; nothing was added. ${(e as Error).message}`, 'error');
@@ -149,7 +154,7 @@
 		{#if format === 'csv'}
 			<label class="check">
 				<input type="checkbox" bind:checked={neutralize} />
-				<span>Neutralize formulas, so a spreadsheet cannot run cell text starting with = + - or @</span>
+				<span>Neutralize formulas, so a spreadsheet cannot run cell text starting with = + - or @. Turn this off to import the file back unchanged.</span>
 			</label>
 		{/if}
 		<p class="muted note">
