@@ -60,7 +60,7 @@ Browsing shows `FLOAT` and `DOUBLE` values as the server's text for their exact 
 
 ### Tables without transactions
 
-MyISAM, Aria, MEMORY, and other engines without transactions cannot roll back. On such a table, edits and imports apply one statement at a time: the edit preview says so, and when a change conflicts or an import fails, the message says which changes or how many records before it stay applied. tess reads each table's engine, through `information_schema.ENGINES`, when it opens the table, and treats a view as unable to roll back.
+MyISAM, Aria, MEMORY, and other engines without transactions cannot roll back. On such a table, edits and imports apply one statement at a time: the edit preview says so, and when a change conflicts or an import fails, the message says which changes or how many records before it stay applied. tess reads the table's engine, through `information_schema.ENGINES`, each time it plans an edit or an import batch, so a table changed with `ALTER TABLE ... ENGINE` is planned for its new engine. A view, or a table whose engine cannot be read, counts as unable to roll back.
 
 ## Hardening
 
