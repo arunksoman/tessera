@@ -162,10 +162,15 @@ func TestEndToEndReadOnlyProfile(t *testing.T) {
 		}
 		// A SELECT that changes state is refused before anything runs, set_config among them,
 		// since it would lift the read-only mode the session runs in.
-		for _, stmt := range []string{
+		stmts := []string{
 			"SELECT nextval('customers_id_seq')",
 			"SELECT set_config('default_transaction_read_only', 'off', false); SHOW default_transaction_read_only",
-		} {
+		}
+		if strings.HasSuffix(t.Name(), "/postgres") {
+			// The same call with its name in Unicode escapes, which only PostgreSQL reads as a name.
+			stmts = append(stmts, `SELECT U&"\0073et_config"('default_transaction_read_only', 'off', false); SHOW default_transaction_read_only`)
+		}
+		for _, stmt := range stmts {
 			if r := tess("", "query", "-c", "dev", "--yes", stmt); r.code != exitRefused || !strings.Contains(r.err, "read-only") || r.stdout != "" {
 				t.Fatalf("%s: %+v", stmt, r)
 			}

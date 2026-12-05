@@ -532,6 +532,11 @@ func classifyOne(stmt string, toks []token) tile.Classification {
 
 	// Writes can sit inside CTEs and EXPLAIN ANALYZE, so scan every word.
 	for i, t := range toks {
+		// A U&"..." name holds escapes, so which function it calls cannot be read here.
+		if t.kind == tokIdent && i >= 2 && toks[i-2].upper == "U" && toks[i-2].end == toks[i-1].start &&
+			toks[i-1].end == t.start && stmt[toks[i-1].start:toks[i-1].end] == "&" {
+			raise(&c, tile.RiskWrite, "a name with Unicode escapes could call a function that changes state")
+		}
 		if i+1 < len(toks) && toks[i+1].open && (t.kind == tokWord || t.kind == tokIdent) {
 			name := t.upper
 			if t.kind == tokIdent && t.end-t.start >= 2 {
