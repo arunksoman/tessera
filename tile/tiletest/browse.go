@@ -54,7 +54,9 @@ func layoutOf(t *testing.T, c tile.Conn, ref tile.ObjectRef) tile.Layout {
 // browseAll reads every page, and fails if paging repeats itself forever.
 func browseAll(t *testing.T, c tile.Conn, s tile.Session, ref tile.ObjectRef, l tile.Layout, q tile.BrowseQuery) [][]tile.Value {
 	t.Helper()
-	q.Limit = 7
+	if q.Limit == 0 {
+		q.Limit = 7
+	}
 	var out [][]tile.Value
 	for range browseRows + 2 {
 		req, err := browser(t, c).BrowseRequest(ref, l, q)

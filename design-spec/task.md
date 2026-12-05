@@ -171,6 +171,7 @@ Design section 3. Built before the contract is frozen, so plugins built now may 
 - [x] Primary and foreign keys through `KeyDescriber`
 - [x] Browse with keyset pagination, filter AST, sort, and estimated count
 - [x] Edit plan and apply with guarded updates and `clientFoundRows=true`
+- [x] Browse `FLOAT` and `DOUBLE` as the server's text for the exact value, so edits and pages sorted by them read it back
 - [x] Explain as text and JSON
 - [x] Server-enforced read-only (`SET SESSION TRANSACTION READ ONLY`)
 - [x] Pass the current `tiletest` (versions in the conformance run)
@@ -266,6 +267,7 @@ The grid prototype already follows light and dark themes, tested by `web/spikes/
 - [x] SQLite lexing: bracketed identifiers, trigger bodies with semicolons, `BEGIN IMMEDIATE` and the other lock modes
 - [x] Tree, browse, edit, load, export, and `EXPLAIN QUERY PLAN`, with the conformance suite in the unit tests, in and out of process
 - [x] Structure: add, rename, and drop columns; add and drop indexes and triggers; create script; refuse changes that need a table rebuild
+- [x] Browse floating-point columns as SQLite's own text, so an edit guard matches what was shown
 - [x] Sakila port for SQLite, loaded by a test
 - [x] SQL tab browser check covers SQLite
 - [x] File picker for file fields on a local `tess serve`, which can also name a new database to create on connect
