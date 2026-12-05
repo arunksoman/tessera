@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/arunksoman/tessera/tile"
 )
@@ -301,8 +302,77 @@ func (t tree) CreateScript(ctx context.Context, ref tile.ObjectRef) (string, err
 	return strings.TrimRight(b.String(), "\n") + "\n", nil
 }
 
+// InsertPlan inserts with OVERRIDING SYSTEM VALUE, so identity values load as written, then
+// moves the sequence behind each identity or serial column past the largest value loaded.
+// Otherwise the next insert without a value would take one already in the table.
 func (c *conn) InsertPlan(ref tile.ObjectRef, fields []string, rows [][]tile.Value) (tile.Plan, error) {
-	return dialect.InsertPlan(ref, fields, rows)
+	p, err := dialect.InsertPlan(ref, fields, rows)
+	if err != nil || len(ref.Path) != 2 {
+		return p, err
+	}
+	// Plans take no context, so the read has its own bound.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	found, _, err := c.query(ctx, sequencesSQL, ref.Path[0].Name, ref.Path[1].Name)
+	if err != nil {
+		return tile.Plan{}, fmt.Errorf("postgres: reading the table's sequences: %w", err)
+	}
+	seqs := map[string]string{}
+	for _, r := range found {
+		seqs[string(r[0])] = string(r[1])
+	}
+	if st, ok := advanceStep(seqs, fields, rows); ok {
+		p.Steps = append(p.Steps, st)
+	}
+	return p, nil
+}
+
+// sequencesSQL names the sequence behind each identity or serial column of a table.
+const sequencesSQL = `SELECT a.attname, pg_get_serial_sequence(format('%I.%I', n.nspname, c.relname), a.attname)
+	FROM pg_attribute a
+	JOIN pg_class c ON c.oid = a.attrelid
+	JOIN pg_namespace n ON n.oid = c.relnamespace
+	WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped
+		AND pg_get_serial_sequence(format('%I.%I', n.nspname, c.relname), a.attname) IS NOT NULL`
+
+// advanceStep moves each sequence in seqs, by column, to the largest value loaded into its
+// column, only forward and only for ascending sequences. setval does not roll back with a
+// failed load, which leaves only a gap.
+func advanceStep(seqs map[string]string, fields []string, rows [][]tile.Value) (tile.PlanStep, bool) {
+	var values, preview []string
+	var args []tile.Value
+	for i, f := range fields {
+		seq, ok := seqs[f]
+		if !ok {
+			continue
+		}
+		var top int64
+		seen := false
+		for _, row := range rows {
+			// Identity and serial columns are integers; anything else fails the insert.
+			if n, err := strconv.ParseInt(string(row[i].Raw), 10, 64); err == nil && row[i].Kind != tile.KindNull && (!seen || n > top) {
+				top, seen = n, true
+			}
+		}
+		if !seen {
+			continue
+		}
+		m := strconv.FormatInt(top, 10)
+		args = append(args, tile.Text(seq), tile.Text(m))
+		values = append(values, fmt.Sprintf("($%d::regclass, $%d::bigint)", len(args)-1, len(args)))
+		preview = append(preview, fmt.Sprintf("(%s::regclass, %s)", dialect.Literal(seq), m))
+	}
+	if len(values) == 0 {
+		return tile.PlanStep{}, false
+	}
+	const head = "SELECT setval(v.seq, v.m) FROM (VALUES "
+	const tail = `) v(seq, m) JOIN pg_sequence s ON s.seqrelid = v.seq
+	WHERE s.seqincrement > 0 AND v.m > COALESCE(pg_sequence_last_value(v.seq), s.seqstart - 1)`
+	return tile.PlanStep{
+		Request:    tile.Request{Text: head + strings.Join(values, ", ") + tail, Args: args},
+		Preview:    head + strings.Join(preview, ", ") + tail,
+		ExpectRows: -1,
+	}, true
 }
 
 func (c *conn) InsertScript(ref tile.ObjectRef, fields []string, rows [][]tile.Value) (string, error) {
