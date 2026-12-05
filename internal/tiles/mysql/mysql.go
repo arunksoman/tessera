@@ -447,6 +447,15 @@ func (st *stream) Close() error {
 	return err
 }
 
+// columnKind is the kind of a column from its COLUMN_TYPE, such as "bigint unsigned".
+func columnKind(columnType string) tile.ValueKind {
+	t := strings.ToUpper(columnType)
+	if i := strings.IndexAny(t, "( "); i >= 0 {
+		t = t[:i]
+	}
+	return kindOf(t)
+}
+
 func kindOf(dbType string) tile.ValueKind {
 	t := strings.TrimPrefix(dbType, "UNSIGNED ")
 	switch t {
@@ -458,7 +467,9 @@ func kindOf(dbType string) tile.ValueKind {
 		return tile.KindFloat
 	case "VARCHAR", "CHAR", "TEXT", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT", "ENUM", "SET":
 		return tile.KindText
-	case "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY", "BIT", "GEOMETRY":
+	case "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY", "BIT", "GEOMETRY",
+		// Results say GEOMETRY for every spatial column, but layouts name the subtype.
+		"POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON", "GEOMETRYCOLLECTION", "GEOMCOLLECTION":
 		return tile.KindBytes
 	case "DATE", "TIME", "DATETIME", "TIMESTAMP":
 		return tile.KindTime
@@ -647,7 +658,7 @@ func (c *conn) Layout(ctx context.Context, ref tile.ObjectRef) (tile.Layout, err
 	}
 	l := tile.Layout{Estimate: -1}
 	for _, r := range cols.Rows {
-		l.Fields = append(l.Fields, tile.Field{Name: string(r[0].Raw), NativeType: string(r[1].Raw)})
+		l.Fields = append(l.Fields, tile.Field{Name: string(r[0].Raw), NativeType: string(r[1].Raw), Kind: columnKind(string(r[1].Raw))})
 	}
 	keys, err := t.section(ctx, "", keysSQL, schema, name)
 	if err != nil {

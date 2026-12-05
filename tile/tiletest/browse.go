@@ -94,6 +94,16 @@ func testBrowseLayout(t *testing.T, h Harness) {
 	if strings.Join(names, ",") != "id,customer_id,total,placed_at" {
 		t.Fatalf("fields = %v", names)
 	}
+	// Imports read values by these kinds, so a tile sets them as it does for results.
+	want := []tile.ValueKind{tile.KindInt, tile.KindInt, tile.KindDecimal, tile.KindTime}
+	if h.InexactDecimal {
+		want[2] = l.Fields[2].Kind
+	}
+	for i, f := range l.Fields {
+		if f.Kind != want[i] {
+			t.Fatalf("field %s kind = %d, want %d", f.Name, f.Kind, want[i])
+		}
+	}
 	if !slices.Equal(l.Key, []string{"id"}) {
 		t.Fatalf("key = %v, note = %q", l.Key, l.Note)
 	}

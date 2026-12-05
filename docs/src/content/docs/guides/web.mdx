@@ -145,14 +145,14 @@ Changes stay pending until you review them. The preview shows each generated sta
 
 | Format | Contents |
 |---|---|
-| CSV | A header row, then one line per row. NULL is an empty field. |
-| JSON | One array of objects. Numbers stay exact. |
+| CSV | A header row, then one line per row. NULL is an empty field, and binary values are base64. |
+| JSON | One array of objects. Numbers stay exact, and binary values are base64 strings. |
 | JSON Lines | One object per line, easy to stream. |
 | SQL | `INSERT` statements, 100 rows each, to load into another database. |
 
 CSV export neutralizes formulas by default, so a spreadsheet cannot run a cell starting with `=`, `+`, `-`, or `@`.
 
-**Import data…** loads a CSV file with a header row, a JSON array of objects, or JSON Lines into the table. Header names or object keys must match the table's columns; columns left out get their defaults. Choose whether empty CSV fields load as NULL. The whole file loads in one transaction and passes the safety gate like any other write, so a failed row leaves the table unchanged.
+**Import data…** loads a CSV file with a header row, a JSON array of objects, or JSON Lines into the table. Header names or object keys must match the table's columns; columns left out get their defaults. Choose whether empty CSV fields load as NULL. Binary columns take base64, as export writes them, so a table exported and imported again keeps its bytes; a value that is not base64, or JSON text that is not valid UTF-8, stops the import. The whole file loads in one transaction and passes the safety gate like any other write, so a failed row leaves the table unchanged.
 
 ## Themes and keys
 

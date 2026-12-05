@@ -464,6 +464,15 @@ const (
 		LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
 		WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped
 		ORDER BY a.attnum`
+	// layoutSQL gives each column's type, and the type results report for it: a domain's base type.
+	// shortcut: a domain over a domain gets KindOther; walk typbasetype if one is ever needed.
+	layoutSQL = `SELECT a.attname, format_type(a.atttypid, a.atttypmod), COALESCE(NULLIF(t.typbasetype, 0), a.atttypid)
+		FROM pg_attribute a
+		JOIN pg_class c ON c.oid = a.attrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		JOIN pg_type t ON t.oid = a.atttypid
+		WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped
+		ORDER BY a.attnum`
 	indexesSQL = `SELECT i.relname, pg_get_indexdef(x.indexrelid)
 		FROM pg_index x
 		JOIN pg_class c ON c.oid = x.indrelid
@@ -600,7 +609,7 @@ func (c *conn) Layout(ctx context.Context, ref tile.ObjectRef) (tile.Layout, err
 		return tile.Layout{}, fmt.Errorf("postgres: cannot browse %v", ref.Path)
 	}
 	schema, name := ref.Path[0].Name, ref.Path[1].Name
-	cols, _, err := c.query(ctx, columnsSQL, schema, name)
+	cols, _, err := c.query(ctx, layoutSQL, schema, name)
 	if err != nil {
 		return tile.Layout{}, err
 	}
@@ -609,11 +618,9 @@ func (c *conn) Layout(ctx context.Context, ref tile.ObjectRef) (tile.Layout, err
 	}
 	l := tile.Layout{Estimate: -1}
 	for _, r := range cols {
-		f := tile.Field{Name: string(r[0]), NativeType: string(r[1])}
-		if f.NativeType == "bytea" {
-			f.Kind = tile.KindBytes // so edits, keys, and filters bind bytes, not text
-		}
-		l.Fields = append(l.Fields, f)
+		// Kinds let edits, keys, and filters bind bytes, not text, and imports read values.
+		oid, _ := strconv.ParseUint(string(r[2]), 10, 32)
+		l.Fields = append(l.Fields, tile.Field{Name: string(r[0]), NativeType: string(r[1]), Kind: kindOf(uint32(oid))})
 	}
 	rows, _, err := c.query(ctx, keysSQL, schema, name)
 	if err != nil {
