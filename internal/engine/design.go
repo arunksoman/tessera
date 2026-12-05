@@ -105,7 +105,9 @@ func (c *Conn) Load(ctx context.Context, ref tile.ObjectRef, fields []string, ne
 		sess  tile.Session
 		first tile.Plan
 		total int64
-		rows  = make([][]tile.Value, 0, batch)
+		// partial is set when the server ran a batch and it failed.
+		partial bool
+		rows    = make([][]tile.Value, 0, batch)
 	)
 	control := func(ctx context.Context, req tile.Request) error {
 		if req.Text == "" || sess == nil {
@@ -149,6 +151,9 @@ func (c *Conn) Load(ctx context.Context, ref tile.ObjectRef, fields []string, ne
 				err = fmt.Errorf("recording statement: %w", recErr)
 			}
 			if err != nil {
+				// A server may keep the records of a refused batch before the bad one, as
+				// MySQL does on a table without transactions.
+				partial = true
 				return err
 			}
 		}
@@ -166,9 +171,14 @@ func (c *Conn) Load(ctx context.Context, ref tile.ObjectRef, fields []string, ne
 		if first.Atomicity == tile.AtomicAll {
 			total = 0
 		}
-		if total == 0 {
+		switch {
+		case first.Atomicity == tile.AtomicAll || total == 0 && !partial:
 			cause = fmt.Errorf("%w; nothing was added", cause)
-		} else {
+		case total == 0:
+			cause = fmt.Errorf("%w; some records of the failing batch may have been added and stay", cause)
+		case partial:
+			cause = fmt.Errorf("%w; at least the %d records before the failing batch were added and stay, and some of that batch may too", cause, total)
+		default:
 			cause = fmt.Errorf("%w; the %d records before it were added and stay", cause, total)
 		}
 		return total, errors.Join(cause, control(rctx, first.Rollback))

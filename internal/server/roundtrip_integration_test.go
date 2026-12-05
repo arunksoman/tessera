@@ -3,6 +3,11 @@
 package server
 
 import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/arunksoman/tessera/internal/store"
@@ -41,6 +46,47 @@ func TestRoundTripServers(t *testing.T) {
 			f := tileFixture(t, mysql.Tile{}, store.Profile{Name: "dev", Tile: "mysql", Values: with("port", s.port, "tlsmode", "DISABLED")}, "tessera_dev", "")
 			checkRoundTrip(t, f, "tessera_test", "CREATE TABLE rt (id int PRIMARY KEY, b longblob, t text, g int AS (id * 2) VIRTUAL)",
 				"INSERT INTO rt (id, b, t) VALUES (1, X'00FF6180', 'x'), (2, NULL, NULL)")
+		})
+	}
+}
+
+// MySQL keeps the records of a refused multi-row INSERT before the bad one on a table without
+// transactions, so a failed import there cannot say that nothing was added.
+func TestImportFailureOnMyISAMSaysSomeMayStay(t *testing.T) {
+	login := map[string]string{"host": "127.0.0.1", "user": "tessera", "database": "tessera_test", "tlsmode": "DISABLED"}
+	for _, s := range []struct{ name, port string }{{"mysql", "53384"}, {"mariadb", "53114"}} {
+		t.Run(s.name, func(t *testing.T) {
+			v := map[string]string{"port": s.port}
+			for k, x := range login {
+				v[k] = x
+			}
+			f := tileFixture(t, mysql.Tile{}, store.Profile{Name: "dev", Tile: "mysql", Values: v}, "tessera_dev", "")
+			run := func(stmt string) []execEvent {
+				t.Helper()
+				code, evs, body := f.exec("dev", "rt", stmt, stmt)
+				if code != 200 || evs[len(evs)-1].T != "end" {
+					t.Fatalf("%s: %d %v %v", stmt, code, evs, body)
+				}
+				return evs
+			}
+			run("DROP TABLE IF EXISTS rt_myisam")
+			t.Cleanup(func() { run("DROP TABLE IF EXISTS rt_myisam") })
+			run("CREATE TABLE rt_myisam (id int PRIMARY KEY) ENGINE = MyISAM")
+
+			// Record 50 repeats record 1, in the middle of the first batch.
+			var csv strings.Builder
+			csv.WriteString("id\n")
+			for i := 1; i <= 100; i++ {
+				fmt.Fprintln(&csv, cmp.Or(i%50, 1))
+			}
+			ref, _ := json.Marshal([]map[string]string{{"kind": "schema", "name": "tessera_test"}, {"kind": "table", "name": "rt_myisam"}})
+			w := f.raw("POST", "/api/conns/dev/import?ref="+url.QueryEscape(string(ref)), "text/csv", csv.String())
+			if w.Code == 200 || strings.Contains(w.Body.String(), "nothing was added") || !strings.Contains(w.Body.String(), "some records of the failing batch may have been added") {
+				t.Fatalf("import: %d %s", w.Code, w.Body)
+			}
+			if evs := run("SELECT COUNT(*) FROM rt_myisam"); fmt.Sprint(evs[1].Rows[0][0]) != "49" {
+				t.Fatalf("rows left = %v, want the 49 before the duplicate", evs[1].Rows)
+			}
 		})
 	}
 }
