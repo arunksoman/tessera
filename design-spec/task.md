@@ -326,6 +326,7 @@ Design sections 6 and 11. Its own module in `plugins/duckdb`, because the DuckDB
 ### Import and export
 
 - [x] Streaming CSV, JSON, and JSON Lines import in the web app, gated and in one transaction (`Loader` facet)
+- [x] Binary values round-trip through CSV, JSON, and JSON Lines export and import as base64
 - [ ] Import in the CLI and TUI, with column mapping
 - [x] SQL export with `INSERT`
 - [ ] SQL export with `COPY`

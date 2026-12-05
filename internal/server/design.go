@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"encoding/base64"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -582,7 +583,11 @@ func (c *csvReader) next() ([]tile.Value, error) {
 		case !utf8.ValidString(v):
 			return nil, badf("CSV record %d: field %q is not UTF-8", c.line, c.names[i])
 		default:
-			out[i] = tile.Value{Kind: c.kinds[i], Raw: []byte(v)}
+			raw, err := fieldBytes(c.kinds[i], v)
+			if err != nil {
+				return nil, badf("CSV record %d: field %q %v", c.line, c.names[i], err)
+			}
+			out[i] = tile.Value{Kind: c.kinds[i], Raw: raw}
 		}
 	}
 	return out, nil
@@ -627,7 +632,9 @@ func newJSONReader(body io.Reader, l tile.Layout, lines bool) (*jsonReader, erro
 	j.names = keys
 	j.first = make([]tile.Value, len(keys))
 	for i := range keys {
-		j.first[i] = j.value(i, vals[i])
+		if j.first[i], err = j.value(i, vals[i]); err != nil {
+			return nil, err
+		}
 	}
 	return j, nil
 }
@@ -673,19 +680,42 @@ func (j *jsonReader) object() ([]string, []json.RawMessage, error) {
 	return keys, vals, nil
 }
 
-// value turns a JSON value into a field value: strings as their text, numbers exactly as
-// written, objects and arrays as JSON text.
-func (j *jsonReader) value(i int, raw json.RawMessage) tile.Value {
+// value turns a JSON value into a field value: strings as their text, binary as its base64,
+// numbers exactly as written, and objects and arrays as JSON text.
+func (j *jsonReader) value(i int, raw json.RawMessage) (tile.Value, error) {
 	raw = bytes.TrimSpace(raw)
+	// The decoder would replace invalid UTF-8, which changes the value.
+	if !utf8.Valid(raw) {
+		return tile.Value{}, badf("JSON record %d: field %q is not UTF-8", j.record, j.names[i])
+	}
+	var s string
 	switch {
 	case string(raw) == "null":
-		return tile.Value{Kind: tile.KindNull}
+		return tile.Value{Kind: tile.KindNull}, nil
 	case len(raw) > 0 && raw[0] == '"':
-		var s string
 		json.Unmarshal(raw, &s)
-		return tile.Value{Kind: j.kinds[i], Raw: []byte(s)}
+	case j.kinds[i] == tile.KindBytes:
+		return tile.Value{}, badf("JSON record %d: field %q is not base64", j.record, j.names[i])
+	default:
+		return tile.Value{Kind: j.kinds[i], Raw: append([]byte(nil), raw...)}, nil
 	}
-	return tile.Value{Kind: j.kinds[i], Raw: append([]byte(nil), raw...)}
+	b, err := fieldBytes(j.kinds[i], s)
+	if err != nil {
+		return tile.Value{}, badf("JSON record %d: field %q %v", j.record, j.names[i], err)
+	}
+	return tile.Value{Kind: j.kinds[i], Raw: b}, nil
+}
+
+// fieldBytes is a field's value from its text in a file: binary is base64, as exports write it.
+func fieldBytes(kind tile.ValueKind, s string) ([]byte, error) {
+	if kind != tile.KindBytes {
+		return []byte(s), nil
+	}
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		return nil, errors.New("is not base64")
+	}
+	return b, nil
 }
 
 func (j *jsonReader) next() ([]tile.Value, error) {
@@ -710,7 +740,9 @@ func (j *jsonReader) next() ([]tile.Value, error) {
 			}
 			return nil, badf("JSON record %d: %q is not a field of this object", j.record, key)
 		}
-		out[i] = j.value(i, vals[k])
+		if out[i], err = j.value(i, vals[k]); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }

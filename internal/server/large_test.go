@@ -12,10 +12,18 @@ import (
 	"github.com/arunksoman/tessera/internal/secrets"
 	"github.com/arunksoman/tessera/internal/store"
 	"github.com/arunksoman/tessera/internal/tiles/sqlite"
+	"github.com/arunksoman/tessera/tile"
 )
 
 // sqliteFixture is a server on a real tile, so large values go all the way.
 func sqliteFixture(t *testing.T, script string) *fixture {
+	t.Helper()
+	p := store.Profile{Name: "dev", Tile: "sqlite", Values: map[string]string{"path": filepath.Join(t.TempDir(), "x.db"), "create": "true"}}
+	return tileFixture(t, sqlite.Tile{}, p, "", script)
+}
+
+// tileFixture is a server on tl with one profile, set up by running script in it if given.
+func tileFixture(t *testing.T, tl tile.Tile, p store.Profile, password, script string) *fixture {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(dir)
@@ -27,15 +35,23 @@ func sqliteFixture(t *testing.T, script string) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SaveProfile(store.Profile{Name: "dev", Tile: "sqlite", Values: map[string]string{"path": filepath.Join(dir, "x.db"), "create": "true"}}); err != nil {
+	if password != "" {
+		if err := vault.Set(engine.SecretName(p.Name, "password"), []byte(password)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.SaveProfile(p); err != nil {
 		t.Fatal(err)
 	}
-	e := engine.New(st, vault, "tester", sqlite.Tile{})
+	e := engine.New(st, vault, "tester", tl)
 	s := newServer(t, Config{Engine: e})
 	t.Cleanup(s.Close)
 	f := &fixture{t: t, e: e, st: st, s: s}
 	f.login()
-	if code, evs, body := f.exec("dev", "setup", script); code != 200 || evs[len(evs)-1].T != "end" {
+	if script == "" {
+		return f
+	}
+	if code, evs, body := f.exec(p.Name, "setup", script); code != 200 || evs[len(evs)-1].T != "end" {
 		t.Fatalf("setup: %d %v", code, body)
 	}
 	return f

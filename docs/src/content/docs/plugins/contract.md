@@ -244,7 +244,7 @@ Without `TxReporter` the host follows `Classification.Tx` of statements that suc
 
 ### Browsing
 
-`Layout` describes an object's `Fields`, its `Key` (empty means records cannot be edited, with a `Note` saying why), an `Estimate` of its size (negative if unknown), a `Paging` mode, and a `Shape`.
+`Layout` describes an object's `Fields`, each with the `Kind` its values have in results, since imports read values by it: binary fields need `KindBytes` so base64 in a file loads as bytes. It also gives its `Key` (empty means records cannot be edited, with a `Note` saying why), an `Estimate` of its size (negative if unknown), a `Paging` mode, and a `Shape`.
 
 `BrowseRequest` builds the request for one page from a `BrowseQuery`: `Sort` keys, `Filter` conditions (ANDed, with operators `=`, `!=`, `<`, `<=`, `>`, `>=`, `~` for contains, `null`, and `!null`), and the position. It does no I/O. A tile that cannot apply an operator to a field returns an error rather than ignoring it.
 

@@ -44,6 +44,11 @@ func testBytes(t *testing.T, h Harness) {
 
 	ref := h.Schema.Child("table", "tt_bytes")
 	l := layoutOf(t, c, ref)
+	for _, f := range l.Fields {
+		if f.Kind != tile.KindBytes {
+			t.Fatalf("layout field %s is kind %d, want bytes, so imports can decode it", f.Name, f.Kind)
+		}
+	}
 	rows := browseAll(t, c, s, ref, l, tile.BrowseQuery{})
 	if len(rows) != n {
 		t.Fatalf("paged %d rows, want %d", len(rows), n)

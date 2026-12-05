@@ -116,3 +116,16 @@ func TestRetryLogin(t *testing.T) {
 		}
 	}
 }
+
+func TestColumnKind(t *testing.T) {
+	cases := map[string]tile.ValueKind{
+		"bigint unsigned": tile.KindInt, "tinyint(1)": tile.KindInt, "decimal(20,4)": tile.KindDecimal,
+		"varchar(20)": tile.KindText, "varbinary(16)": tile.KindBytes, "longblob": tile.KindBytes,
+		"timestamp": tile.KindTime, "json": tile.KindJSON, "enum('a','b')": tile.KindText,
+	}
+	for native, want := range cases {
+		if got := columnKind(native); got != want {
+			t.Errorf("%s: %d, want %d", native, got, want)
+		}
+	}
+}
