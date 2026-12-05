@@ -624,10 +624,20 @@ func (s *session) Ping(ctx context.Context) error {
 }
 
 var dialect = sqlgen.Dialect{
-	Quote:  func(s string) string { return "`" + strings.ReplaceAll(s, "`", "``") + "`" },
-	Mark:   func(int) string { return "?" },
-	Text:   func(c string) string { return "CAST(" + c + " AS CHAR)" },
-	Like:   "LIKE",
+	Quote: func(s string) string { return "`" + strings.ReplaceAll(s, "`", "``") + "`" },
+	Mark:  func(int) string { return "?" },
+	Text:  func(c string) string { return "CAST(" + c + " AS CHAR)" },
+	Like:  "LIKE",
+	// The driver prints floats one way over the text protocol and another over the binary one,
+	// and the server shows FLOAT to six digits, which pages and guards cannot read back. So
+	// browsing reads them as the server's text for the exact double.
+	Column: func(f tile.Field) string {
+		q := "`" + strings.ReplaceAll(f.Name, "`", "``") + "`"
+		if t := strings.ToLower(f.NativeType); strings.HasPrefix(t, "float") || strings.HasPrefix(t, "double") {
+			return "CAST(CAST(" + q + " AS DOUBLE) AS CHAR)"
+		}
+		return q
+	},
 	Begin:  "START TRANSACTION",
 	Family: sqlgen.FamilyMySQL,
 }

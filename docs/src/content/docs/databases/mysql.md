@@ -56,6 +56,8 @@ Not tested: `PREFERRED` falling back to a server without TLS, encrypted client k
 - **Transactions:** the transaction badge follows the server's own status, so it knows when a deadlock rolled the transaction back.
 - **Scripts:** `DELIMITER` lines work as in the `mysql` client, for procedure and trigger bodies.
 
+Browsing shows `FLOAT` and `DOUBLE` values as the server's text for their exact value, so a `DOUBLE` shows as `1e20` or `0.1`. `FLOAT` is single precision, and the `mysql` client rounds it to six digits, which hides the value it holds: a `FLOAT` set to `0.1` shows as `0.10000000149011612`. Showing the whole value lets an edit check against it and lets pages sorted by that column continue exactly.
+
 ## Hardening
 
 The driver is configured field by field, never from a DSN string you supply. `LOAD DATA LOCAL INFILE` is always off, so a malicious server cannot read your files; cleartext and old-style passwords are refused; and multi-statement packets are off, so tess sends one statement at a time.

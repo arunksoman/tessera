@@ -449,10 +449,15 @@ var dialect = sqlgen.Dialect{
 	Text:   func(c string) string { return "CAST(" + c + " AS TEXT)" },
 	Like:   "LIKE", // case-insensitive for ASCII
 	Escape: ` ESCAPE '\'`,
+	// The driver parses DATE, DATETIME, and TIMESTAMP text into times, and prints a real 3.0
+	// as 3, so browsing reads those columns as SQLite's own text.
 	Column: func(f tile.Field) string {
 		switch strings.ToUpper(f.NativeType) {
 		case "DATE", "DATETIME", "TIMESTAMP":
-			return "CAST(" + quote(f.Name) + " AS TEXT) AS " + quote(f.Name)
+			return "CAST(" + quote(f.Name) + " AS TEXT)"
+		}
+		if kindOf(f.NativeType) == tile.KindFloat {
+			return "CAST(" + quote(f.Name) + " AS TEXT)"
 		}
 		return quote(f.Name)
 	},

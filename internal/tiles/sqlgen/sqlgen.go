@@ -22,7 +22,9 @@ type Dialect struct {
 	Like string // case-insensitive LIKE
 	// Escape follows LIKE where backslash is not already its escape character.
 	Escape string
-	// Column renders a field in a browse's select list. Nil quotes the field's name.
+	// Column renders a field as the expression a browse selects, for types whose value the
+	// driver would print differently from the server. A guard compares the same expression, so
+	// it sees the text the user saw. Nil, or the quoted name, selects the column itself.
 	Column func(tile.Field) string
 	// Bytes renders binary as a literal in a script. Nil uses the family's hex form.
 	Bytes  func([]byte) string
@@ -48,6 +50,15 @@ func (d Dialect) object(ref tile.ObjectRef) string {
 	return strings.Join(parts, ".")
 }
 
+// expr is the field's browse expression, when it is not the column itself.
+func (d Dialect) expr(f tile.Field) (string, bool) {
+	if d.Column == nil {
+		return "", false
+	}
+	e := d.Column(f)
+	return e, e != d.Quote(f.Name)
+}
+
 func fieldIndex(l tile.Layout, name string) int {
 	return slices.IndexFunc(l.Fields, func(f tile.Field) bool { return f.Name == name })
 }
@@ -59,8 +70,8 @@ func (d Dialect) Select(ref tile.ObjectRef, l tile.Layout, q tile.BrowseQuery) (
 	cols := make([]string, len(l.Fields))
 	for i, f := range l.Fields {
 		cols[i] = d.Quote(f.Name)
-		if d.Column != nil {
-			cols[i] = d.Column(f)
+		if e, ok := d.expr(f); ok {
+			cols[i] = e + " AS " + d.Quote(f.Name)
 		}
 	}
 	var where []string
@@ -94,14 +105,18 @@ func (d Dialect) Select(ref tile.ObjectRef, l tile.Layout, q tile.BrowseQuery) (
 	if len(order) > 0 {
 		terms := make([]string, 0, len(order))
 		for _, k := range order {
+			col := d.Quote(k.Field)
+			if _, ok := d.expr(l.Fields[fieldIndex(l, k.Field)]); ok {
+				col = d.object(ref) + "." + col // ORDER BY would otherwise sort by the selected text
+			}
 			if !slices.Contains(l.Key, k.Field) {
-				terms = append(terms, "("+d.Quote(k.Field)+" IS NULL) ASC")
+				terms = append(terms, "("+col+" IS NULL) ASC")
 			}
 			dir := "ASC"
 			if k.Desc {
 				dir = "DESC"
 			}
-			terms = append(terms, d.Quote(k.Field)+" "+dir)
+			terms = append(terms, col+" "+dir)
 		}
 		s.WriteString(" ORDER BY " + strings.Join(terms, ", "))
 	}
@@ -235,6 +250,9 @@ func (d Dialect) update(ref tile.ObjectRef, l tile.Layout, c tile.Change) (tile.
 		} else if old.Kind == tile.KindBytes {
 			// Bytes as text depend on the connection's character set, so compare them as bytes.
 			write(d.Quote(name) + " = ")
+			bind(old)
+		} else if e, ok := d.expr(l.Fields[fieldIndex(l, name)]); ok {
+			write(e + " = ")
 			bind(old)
 		} else {
 			write(d.Text(d.Quote(name)) + " = ")

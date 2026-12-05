@@ -89,6 +89,7 @@ func Run(t *testing.T, h Harness) {
 	t.Run("BrowseHostile", func(t *testing.T) { testBrowseHostile(t, h) })
 	t.Run("LargeValue", func(t *testing.T) { testLargeValue(t, h) })
 	t.Run("Bytes", func(t *testing.T) { testBytes(t, h) })
+	t.Run("Floats", func(t *testing.T) { testFloats(t, h) })
 	t.Run("PlanPurity", func(t *testing.T) { testPlanPurity(t, h) })
 	t.Run("PlanGuards", func(t *testing.T) { testPlanGuards(t, h) })
 	t.Run("Explain", func(t *testing.T) { testExplain(t, h) })

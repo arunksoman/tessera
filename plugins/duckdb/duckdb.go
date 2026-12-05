@@ -644,7 +644,7 @@ var dialect = sqlgen.Dialect{
 		if slices.Contains(exactTypes, f.NativeType) || strings.HasPrefix(f.NativeType, "DECIMAL") {
 			return quote(f.Name)
 		}
-		return "CAST(" + quote(f.Name) + " AS VARCHAR) AS " + quote(f.Name)
+		return "CAST(" + quote(f.Name) + " AS VARCHAR)"
 	},
 	// DuckDB reads \xHH in a blob literal as one byte each, not as PostgreSQL's one hex run.
 	Bytes: func(b []byte) string {
