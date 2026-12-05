@@ -15,7 +15,6 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -196,30 +195,23 @@ func (r retryLogin) Connect(ctx context.Context) (c sqldriver.Conn, err error) {
 type conn struct {
 	db     *sql.DB
 	schema string
-
-	mu sync.Mutex
-	// rollback records, for each table whose layout was read, whether its engine has
-	// transactions. Plans take no context, so they read it from here.
-	rollback map[string]bool
-}
-
-func refKey(ref tile.ObjectRef) string {
-	var b strings.Builder
-	for _, s := range ref.Path {
-		b.WriteString(s.Kind + "\x00" + s.Name + "\x00")
-	}
-	return b.String()
 }
 
 // atomicity is how a plan on ref runs: in one transaction only where its engine has them,
-// which MyISAM, Aria, and MEMORY do not. A table whose layout was not read counts as without.
+// which MyISAM, Aria, and MEMORY do not. It reads the engine at each plan, since ALTER TABLE
+// can change it at any time; a view, or an engine that cannot be read, counts as without.
 func (c *conn) atomicity(ref tile.ObjectRef) tile.Atomicity {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.rollback[refKey(ref)] {
-		return tile.AtomicAll
+	if len(ref.Path) != 2 {
+		return tile.AtomicPerItem
 	}
-	return tile.AtomicPerItem
+	// Plans take no context, so the read has its own bound.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var tx string
+	if err := c.db.QueryRowContext(ctx, txSQL, ref.Path[0].Name, ref.Path[1].Name).Scan(&tx); err != nil || tx != "YES" {
+		return tile.AtomicPerItem
+	}
+	return tile.AtomicAll
 }
 
 func (c *conn) Capabilities() tile.Capabilities {
@@ -676,9 +668,10 @@ var dialect = sqlgen.Dialect{
 }
 
 const (
+	estimateSQL = `SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`
 	// A view has no engine, so it has no ENGINES row.
-	estimateSQL = `SELECT t.TABLE_ROWS, COALESCE(e.TRANSACTIONS, '')
-		FROM information_schema.TABLES t LEFT JOIN information_schema.ENGINES e ON e.ENGINE = t.ENGINE
+	txSQL = `SELECT e.TRANSACTIONS
+		FROM information_schema.TABLES t JOIN information_schema.ENGINES e ON e.ENGINE = t.ENGINE
 		WHERE t.TABLE_SCHEMA = ? AND t.TABLE_NAME = ?`
 	// Index columns, primary key first, with whether each is NOT NULL.
 	keysSQL = `SELECT s.INDEX_NAME, s.COLUMN_NAME, c.IS_NULLABLE
@@ -718,19 +711,11 @@ func (c *conn) Layout(ctx context.Context, ref tile.ObjectRef) (tile.Layout, err
 	if err != nil {
 		return tile.Layout{}, err
 	}
-	rollback := false
 	if len(est.Rows) == 1 {
 		if n, err := strconv.ParseInt(string(est.Rows[0][0].Raw), 10, 64); err == nil {
 			l.Estimate = n
 		}
-		rollback = string(est.Rows[0][1].Raw) == "YES"
 	}
-	c.mu.Lock()
-	if c.rollback == nil {
-		c.rollback = map[string]bool{}
-	}
-	c.rollback[refKey(ref)] = rollback
-	c.mu.Unlock()
 	return l, nil
 }
 
