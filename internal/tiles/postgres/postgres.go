@@ -395,29 +395,6 @@ func kindOf(oid uint32) tile.ValueKind {
 	return tile.KindOther
 }
 
-// columnOIDs maps format_type names, without type modifiers, to the types kindOf knows.
-var columnOIDs = map[string]uint32{
-	"boolean": pgtype.BoolOID, "smallint": pgtype.Int2OID, "integer": pgtype.Int4OID, "bigint": pgtype.Int8OID,
-	"oid": pgtype.OIDOID, "numeric": pgtype.NumericOID, "real": pgtype.Float4OID, "double precision": pgtype.Float8OID,
-	"text": pgtype.TextOID, "character varying": pgtype.VarcharOID, "character": pgtype.BPCharOID, "name": pgtype.NameOID,
-	"bytea": pgtype.ByteaOID, "date": pgtype.DateOID, "time without time zone": pgtype.TimeOID,
-	"timestamp without time zone": pgtype.TimestampOID, "timestamp with time zone": pgtype.TimestamptzOID,
-	"json": pgtype.JSONOID, "jsonb": pgtype.JSONBOID,
-}
-
-// columnKind is the kind of a column from its format_type text, such as "numeric(20,4)".
-func columnKind(native string) tile.ValueKind {
-	for {
-		i := strings.IndexByte(native, '(')
-		j := strings.IndexByte(native, ')')
-		if i < 0 || j < i {
-			break
-		}
-		native = native[:i] + native[j+1:]
-	}
-	return kindOf(columnOIDs[native])
-}
-
 // query runs a catalog statement with bound text arguments.
 func (c *conn) query(ctx context.Context, text string, args ...string) ([][][]byte, []pgconn.FieldDescription, error) {
 	pg, err := c.acquire(ctx)
@@ -485,6 +462,15 @@ const (
 		JOIN pg_class c ON c.oid = a.attrelid
 		JOIN pg_namespace n ON n.oid = c.relnamespace
 		LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+		WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped
+		ORDER BY a.attnum`
+	// layoutSQL gives each column's type, and the type results report for it: a domain's base type.
+	// shortcut: a domain over a domain gets KindOther; walk typbasetype if one is ever needed.
+	layoutSQL = `SELECT a.attname, format_type(a.atttypid, a.atttypmod), COALESCE(NULLIF(t.typbasetype, 0), a.atttypid)
+		FROM pg_attribute a
+		JOIN pg_class c ON c.oid = a.attrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		JOIN pg_type t ON t.oid = a.atttypid
 		WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped
 		ORDER BY a.attnum`
 	indexesSQL = `SELECT i.relname, pg_get_indexdef(x.indexrelid)
@@ -623,7 +609,7 @@ func (c *conn) Layout(ctx context.Context, ref tile.ObjectRef) (tile.Layout, err
 		return tile.Layout{}, fmt.Errorf("postgres: cannot browse %v", ref.Path)
 	}
 	schema, name := ref.Path[0].Name, ref.Path[1].Name
-	cols, _, err := c.query(ctx, columnsSQL, schema, name)
+	cols, _, err := c.query(ctx, layoutSQL, schema, name)
 	if err != nil {
 		return tile.Layout{}, err
 	}
@@ -633,7 +619,8 @@ func (c *conn) Layout(ctx context.Context, ref tile.ObjectRef) (tile.Layout, err
 	l := tile.Layout{Estimate: -1}
 	for _, r := range cols {
 		// Kinds let edits, keys, and filters bind bytes, not text, and imports read values.
-		l.Fields = append(l.Fields, tile.Field{Name: string(r[0]), NativeType: string(r[1]), Kind: columnKind(string(r[1]))})
+		oid, _ := strconv.ParseUint(string(r[2]), 10, 32)
+		l.Fields = append(l.Fields, tile.Field{Name: string(r[0]), NativeType: string(r[1]), Kind: kindOf(uint32(oid))})
 	}
 	rows, _, err := c.query(ctx, keysSQL, schema, name)
 	if err != nil {

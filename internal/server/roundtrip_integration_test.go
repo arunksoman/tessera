@@ -25,8 +25,14 @@ func TestRoundTripServers(t *testing.T) {
 	}
 	t.Run("postgres", func(t *testing.T) {
 		f := tileFixture(t, postgres.Tile{}, store.Profile{Name: "dev", Tile: "postgres", Values: with("port", "55418", "sslmode", "disable")}, "tessera_dev", "")
-		checkRoundTrip(t, f, "public", "CREATE TABLE rt (id int PRIMARY KEY, b bytea, t text)",
-			`INSERT INTO rt VALUES (1, '\x00ff6180', 'x'), (2, NULL, NULL)`)
+		// A domain over bytea, and a JSON string, which must stay a string.
+		dropDomain := func() {
+			f.exec("dev", "rt", "DROP DOMAIN IF EXISTS rt_blob CASCADE", "DROP DOMAIN IF EXISTS rt_blob CASCADE")
+		}
+		dropDomain()
+		t.Cleanup(dropDomain)
+		checkRoundTrip(t, f, "public", "CREATE DOMAIN rt_blob AS bytea", "CREATE TABLE rt (id int PRIMARY KEY, b rt_blob, t text, j jsonb)",
+			`INSERT INTO rt VALUES (1, '\x00ff6180', 'x', '"abc"'), (2, NULL, NULL, NULL)`)
 	})
 	for _, s := range []struct{ name, port string }{{"mysql", "53384"}, {"mariadb", "53114"}} {
 		t.Run(s.name, func(t *testing.T) {

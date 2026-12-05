@@ -62,16 +62,3 @@ func TestAppendBytea(t *testing.T) {
 	}
 }
 
-func TestColumnKind(t *testing.T) {
-	cases := map[string]tile.ValueKind{
-		"bigint": tile.KindInt, "numeric(20,4)": tile.KindDecimal, "double precision": tile.KindFloat,
-		"character varying(20)": tile.KindText, "bytea": tile.KindBytes, "boolean": tile.KindBool,
-		"timestamp(3) with time zone": tile.KindTime, "jsonb": tile.KindJSON,
-		"integer[]": tile.KindOther, "interval": tile.KindOther,
-	}
-	for native, want := range cases {
-		if got := columnKind(native); got != want {
-			t.Errorf("%s: %d, want %d", native, got, want)
-		}
-	}
-}

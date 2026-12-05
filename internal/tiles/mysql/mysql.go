@@ -467,7 +467,9 @@ func kindOf(dbType string) tile.ValueKind {
 		return tile.KindFloat
 	case "VARCHAR", "CHAR", "TEXT", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT", "ENUM", "SET":
 		return tile.KindText
-	case "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY", "BIT", "GEOMETRY":
+	case "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY", "BIT", "GEOMETRY",
+		// Results say GEOMETRY for every spatial column, but layouts name the subtype.
+		"POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON", "GEOMETRYCOLLECTION", "GEOMCOLLECTION":
 		return tile.KindBytes
 	case "DATE", "TIME", "DATETIME", "TIMESTAMP":
 		return tile.KindTime

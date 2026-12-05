@@ -82,3 +82,15 @@ func TestImportRefusesBadBinaryAndText(t *testing.T) {
 		t.Fatalf("a refused import added rows: %v", evs[1].Rows)
 	}
 }
+
+func TestImportEmptyBinary(t *testing.T) {
+	f := sqliteFixture(t, "CREATE TABLE rt (id INTEGER PRIMARY KEY, b BLOB, t TEXT)")
+	ref, _ := json.Marshal([]map[string]string{{"kind": "schema", "name": "main"}, {"kind": "table", "name": "rt"}})
+	path := "/api/conns/dev/import?ref=" + url.QueryEscape(string(ref))
+	if w := f.raw("POST", path+"&emptyNull=0", "text/csv", "id,b,t\n1,,\n"); w.Code != 200 {
+		t.Fatalf("import: %d %s", w.Code, w.Body)
+	}
+	if _, evs, _ := f.exec("dev", "t", "SELECT length(b), length(t) FROM rt WHERE b IS NOT NULL AND t IS NOT NULL"); len(evs[1].Rows) != 1 {
+		t.Fatalf("empty fields did not load as empty values: %v", evs)
+	}
+}

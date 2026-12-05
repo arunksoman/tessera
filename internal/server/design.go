@@ -578,7 +578,7 @@ func (c *csvReader) next() ([]tile.Value, error) {
 	out := make([]tile.Value, len(rec))
 	for i, v := range rec {
 		switch {
-		case v == "" && (c.emptyNull || c.kinds[i] != tile.KindText):
+		case v == "" && (c.emptyNull || !takesEmpty(c.kinds[i])):
 			out[i] = tile.Value{Kind: tile.KindNull}
 		case !utf8.ValidString(v):
 			return nil, badf("CSV record %d: field %q is not UTF-8", c.line, c.names[i])
@@ -681,7 +681,7 @@ func (j *jsonReader) object() ([]string, []json.RawMessage, error) {
 }
 
 // value turns a JSON value into a field value: strings as their text, binary as its base64,
-// numbers exactly as written, and objects and arrays as JSON text.
+// numbers exactly as written, and objects, arrays, and anything for a JSON field as JSON text.
 func (j *jsonReader) value(i int, raw json.RawMessage) (tile.Value, error) {
 	raw = bytes.TrimSpace(raw)
 	// The decoder would replace invalid UTF-8, which changes the value.
@@ -692,7 +692,7 @@ func (j *jsonReader) value(i int, raw json.RawMessage) (tile.Value, error) {
 	switch {
 	case string(raw) == "null":
 		return tile.Value{Kind: tile.KindNull}, nil
-	case len(raw) > 0 && raw[0] == '"':
+	case len(raw) > 0 && raw[0] == '"' && j.kinds[i] != tile.KindJSON: // a JSON string stays JSON
 		json.Unmarshal(raw, &s)
 	case j.kinds[i] == tile.KindBytes:
 		return tile.Value{}, badf("JSON record %d: field %q is not base64", j.record, j.names[i])
@@ -704,6 +704,11 @@ func (j *jsonReader) value(i int, raw json.RawMessage) (tile.Value, error) {
 		return tile.Value{}, badf("JSON record %d: field %q %v", j.record, j.names[i], err)
 	}
 	return tile.Value{Kind: j.kinds[i], Raw: b}, nil
+}
+
+// takesEmpty says whether an empty CSV field can be a value of this kind, rather than NULL.
+func takesEmpty(kind tile.ValueKind) bool {
+	return kind == tile.KindText || kind == tile.KindBytes || kind == tile.KindOther
 }
 
 // fieldBytes is a field's value from its text in a file: binary is base64, as exports write it.
