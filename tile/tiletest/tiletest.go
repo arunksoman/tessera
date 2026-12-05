@@ -42,6 +42,9 @@ type Harness struct {
 	// BytesType is a column type for binary values of up to 16 bytes that can be a primary key.
 	// Empty skips the binary tests.
 	BytesType string
+	// NoCaseType returns a text column type whose collation ignores case, and maybe accents or
+	// trailing spaces, creating what it needs. Nil skips the exact guard test.
+	NoCaseType func(t *testing.T, s tile.Session) string
 	// LargeType is a column type for text of any length, such as longtext. Empty means text.
 	LargeType string
 	// State lists ways a statement changes its session, to check that none reaches the next one.
@@ -92,6 +95,7 @@ func Run(t *testing.T, h Harness) {
 	t.Run("Floats", func(t *testing.T) { testFloats(t, h) })
 	t.Run("PlanPurity", func(t *testing.T) { testPlanPurity(t, h) })
 	t.Run("PlanGuards", func(t *testing.T) { testPlanGuards(t, h) })
+	t.Run("ExactGuard", func(t *testing.T) { testExactGuard(t, h) })
 	t.Run("Explain", func(t *testing.T) { testExplain(t, h) })
 	t.Run("SessionPing", func(t *testing.T) { testSessionPing(t, h) })
 	t.Run("Design", func(t *testing.T) { testDesign(t, h) })

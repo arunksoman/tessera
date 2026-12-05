@@ -32,9 +32,10 @@ func TestConformanceOutOfProcess(t *testing.T) { tiletest.Run(t, harness(t, tile
 func harness(t *testing.T, tl tile.Tile) tiletest.Harness {
 	path := fixtureDB(t, "../../test/fixtures/duckdb.sql")
 	return tiletest.Harness{
-		BytesType: "blob",
-		Open:      func(t *testing.T) tile.Conn { return openPath(t, tl, path) },
-		Schema:    tile.ObjectRef{}.Child("schema", "main"),
+		BytesType:  "blob",
+		NoCaseType: func(*testing.T, tile.Session) string { return "VARCHAR COLLATE NOCASE" },
+		Open:       func(t *testing.T) tile.Conn { return openPath(t, tl, path) },
+		Schema:     tile.ObjectRef{}.Child("schema", "main"),
 		ManyRowsSQL: func(n int) string {
 			return `SELECT range, md5(range::VARCHAR) FROM range(` + strconv.Itoa(n) + `)`
 		},

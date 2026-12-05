@@ -627,6 +627,8 @@ var dialect = sqlgen.Dialect{
 	Quote: func(s string) string { return "`" + strings.ReplaceAll(s, "`", "``") + "`" },
 	Mark:  func(int) string { return "?" },
 	Text:  func(c string) string { return "CAST(" + c + " AS CHAR)" },
+	// Against a binary string, the bound text compares as bytes too.
+	Exact: func(c string) string { return "CAST(" + c + " AS BINARY)" },
 	Like:  "LIKE",
 	// The driver prints floats one way over the text protocol and another over the binary one,
 	// and the server shows FLOAT to six digits, which pages and guards cannot read back. So

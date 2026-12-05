@@ -172,6 +172,7 @@ Design section 3. Built before the contract is frozen, so plugins built now may 
 - [x] Browse with keyset pagination, filter AST, sort, and estimated count
 - [x] Edit plan and apply with guarded updates and `clientFoundRows=true`
 - [x] Browse `FLOAT` and `DOUBLE` as the server's text for the exact value, so edits and pages sorted by them read it back
+- [x] Edit guards compare bytes, not under the collation, so a change to case, accents, or trailing spaces is a conflict
 - [x] Explain as text and JSON
 - [x] Server-enforced read-only (`SET SESSION TRANSACTION READ ONLY`)
 - [x] Pass the current `tiletest` (versions in the conformance run)

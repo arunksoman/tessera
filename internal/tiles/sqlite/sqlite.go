@@ -447,6 +447,7 @@ var dialect = sqlgen.Dialect{
 	Quote:  quote,
 	Mark:   func(int) string { return "?" },
 	Text:   func(c string) string { return "CAST(" + c + " AS TEXT)" },
+	Exact:  func(c string) string { return c + " COLLATE BINARY" },
 	Like:   "LIKE", // case-insensitive for ASCII
 	Escape: ` ESCAPE '\'`,
 	// The driver parses DATE, DATETIME, and TIMESTAMP text into times, and prints a real 3.0

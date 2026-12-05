@@ -638,6 +638,7 @@ var dialect = sqlgen.Dialect{
 	Quote:  quote,
 	Mark:   func(i int) string { return "$" + strconv.Itoa(i) },
 	Text:   func(c string) string { return "CAST(" + c + " AS VARCHAR)" },
+	Exact:  func(c string) string { return c + ` COLLATE "binary"` },
 	Like:   "ILIKE",
 	Escape: ` ESCAPE '\'`,
 	Column: func(f tile.Field) string {
