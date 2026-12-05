@@ -723,7 +723,15 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 				return engine.ErrStop
 			}
 		case f.Schema != nil:
-			out.Fields = encodeFields(f.Schema.Fields)
+			// A tile may select a column as text to keep the server's form of it, such as a
+			// float, so the layout's kind, when it has one, says how to show and edit it.
+			fs := slices.Clone(f.Schema.Fields)
+			for i := range fs {
+				if k, ok := kindOf(l, fs[i].Name); ok && k != tile.KindNull {
+					fs[i].Kind = k
+				}
+			}
+			out.Fields = encodeFields(fs)
 		case f.Batch != nil:
 			add(f.Batch)
 		case f.Done != nil:

@@ -397,6 +397,20 @@ func TestBrowsePages(t *testing.T) {
 	}
 }
 
+// A tile may select a column as text to show the server's own form; the layout's kind still holds.
+func TestBrowseFieldKindsFollowLayout(t *testing.T) {
+	f := newFixture(t, store.Profile{Name: "dev"})
+	f.login()
+	var b browseOut
+	ref := []map[string]string{{"kind": "schema", "name": "app"}, {"kind": "table", "name": "floats"}}
+	if code := f.call("POST", "/api/conns/dev/browse", map[string]any{"ref": ref}, &b); code != 200 {
+		t.Fatalf("%d %+v", code, b)
+	}
+	if len(b.Fields) != 2 || b.Fields[0].Kind != "int" || b.Fields[1].Kind != "float" {
+		t.Fatalf("fields = %+v", b.Fields)
+	}
+}
+
 func TestExecStreams(t *testing.T) {
 	f := newFixture(t, store.Profile{Name: "dev"})
 	f.login()

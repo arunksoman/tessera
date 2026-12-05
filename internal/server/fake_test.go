@@ -110,6 +110,9 @@ func (fakeConn) Layout(_ context.Context, ref tile.ObjectRef) (tile.Layout, erro
 	switch ref.Path[len(ref.Path)-1].Name {
 	case "items":
 		l.Key = []string{"id"}
+	case "floats":
+		// Browsed as text, as SQL tiles read floats, while the layout says float.
+		l.Key, l.Fields[1].Kind = []string{"id"}, tile.KindFloat
 	case "keys":
 		// A key-value store pages by a server cursor, as SCAN does.
 		l.Key, l.Paging, l.Shape = []string{"id"}, tile.PagingCursor, tile.ShapeKeyValue
