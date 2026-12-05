@@ -55,6 +55,7 @@ type token struct {
 	kind       tokenKind
 	start, end int
 	upper      string // tokWord only
+	quoted     string // tokIdent only: the name inside the quotes, upper-cased
 	paren      int    // depth of the enclosing parens
 	open       bool   // "("
 	close      bool   // ")"
@@ -76,6 +77,9 @@ func (d Dialect) lexUntil(s string, stop func(token) bool) []token {
 		t := token{kind: k, start: start, end: end, paren: depth}
 		if k == tokWord {
 			t.upper = strings.ToUpper(s[start:end])
+		}
+		if k == tokIdent && end-start >= 2 {
+			t.quoted = strings.ToUpper(s[start+1 : end-1])
 		}
 		toks = append(toks, t)
 		done = stop != nil && stop(t)
@@ -476,6 +480,27 @@ func (d Dialect) classifyPlain(stmt string) tile.Classification {
 	return worst
 }
 
+// stateFuncs are built-in functions that change state, so a SELECT calling one is not a read.
+// Functions a user defines cannot be known here; the server's read-only mode covers those, so
+// set_config, which can lift that mode, must count as a write.
+var stateFuncs = []string{
+	// Sequences, in PostgreSQL, DuckDB, and MariaDB.
+	"NEXTVAL", "SETVAL",
+	// PostgreSQL settings, server administration, and replication.
+	"SET_CONFIG", "PG_TERMINATE_BACKEND", "PG_CANCEL_BACKEND", "PG_RELOAD_CONF", "PG_ROTATE_LOGFILE",
+	"PG_SWITCH_WAL", "PG_CREATE_RESTORE_POINT", "PG_PROMOTE", "PG_CREATE_PHYSICAL_REPLICATION_SLOT",
+	"PG_CREATE_LOGICAL_REPLICATION_SLOT", "PG_DROP_REPLICATION_SLOT",
+	// Locks, which FOR UPDATE takes too.
+	"PG_ADVISORY_LOCK", "PG_ADVISORY_LOCK_SHARED", "PG_ADVISORY_XACT_LOCK", "PG_ADVISORY_XACT_LOCK_SHARED",
+	"PG_TRY_ADVISORY_LOCK", "PG_TRY_ADVISORY_LOCK_SHARED", "PG_TRY_ADVISORY_XACT_LOCK",
+	"PG_TRY_ADVISORY_XACT_LOCK_SHARED", "GET_LOCK",
+	// PostgreSQL large objects, which can also read and write files on the server.
+	"LO_CREAT", "LO_CREATE", "LO_IMPORT", "LO_EXPORT", "LO_UNLINK", "LO_PUT", "LO_FROM_BYTEA", "LOWRITE",
+	"LO_TRUNCATE", "LO_TRUNCATE64",
+	// dblink runs any statement on another server.
+	"DBLINK", "DBLINK_EXEC", "DBLINK_SEND_QUERY",
+}
+
 // schemaVerbs define objects rather than data. TRUNCATE is among them because, like DDL, it
 // commits implicitly where DDL is not transactional.
 var schemaVerbs = []string{"CREATE", "ALTER", "DROP", "RENAME", "TRUNCATE"}
@@ -511,10 +536,23 @@ func classifyOne(toks []token) tile.Classification {
 
 	// Writes can sit inside CTEs and EXPLAIN ANALYZE, so scan every word.
 	for i, t := range toks {
+		name := t.upper
+		if t.kind == tokIdent {
+			name = t.quoted
+		}
+		// Under EXPLAIN without ANALYZE nothing is called.
+		if i+1 < len(toks) && toks[i+1].open && slices.Contains(stateFuncs, name) && (verb != "EXPLAIN" || hasWord(toks, "ANALYZE")) {
+			raise(&c, tile.RiskWrite, strings.ToLower(name)+"() changes state")
+		}
 		if t.kind != tokWord {
 			continue
 		}
 		switch t.upper {
+		case "NEXT":
+			// MariaDB's NEXT VALUE FOR s advances a sequence.
+			if i+2 < len(toks) && toks[i+1].upper == "VALUE" && toks[i+2].upper == "FOR" && (verb != "EXPLAIN" || hasWord(toks, "ANALYZE")) {
+				raise(&c, tile.RiskWrite, "NEXT VALUE FOR advances a sequence")
+			}
 		case "DELETE", "UPDATE":
 			if t.upper == "UPDATE" && i > 0 && toks[i-1].upper == "FOR" {
 				raise(&c, tile.RiskWrite, "FOR UPDATE takes locks")
