@@ -145,17 +145,35 @@ func (c *conn) Close() error {
 }
 
 func (c *conn) acquire(ctx context.Context) (*pgconn.PgConn, error) {
-	c.mu.Lock()
-	for len(c.idle) > 0 {
-		pg := c.idle[len(c.idle)-1]
-		c.idle = c.idle[:len(c.idle)-1]
-		if !pg.IsClosed() {
-			c.mu.Unlock()
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		pg := c.popIdle()
+		if pg == nil {
+			return pgconn.ConnectConfig(ctx, c.cfg)
+		}
+		// IsClosed reports local state. The server can have closed an idle
+		// socket without pgconn seeing it yet. Probe before handing it out,
+		// so no caller's statement is used to discover the stale connection.
+		if !pg.IsClosed() && pg.Ping(ctx) == nil {
 			return pg, nil
 		}
+		_ = pg.Close(ctx)
 	}
-	c.mu.Unlock()
-	return pgconn.ConnectConfig(ctx, c.cfg)
+}
+
+func (c *conn) popIdle() *pgconn.PgConn {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := len(c.idle)
+	if n == 0 {
+		return nil
+	}
+	pg := c.idle[n-1]
+	c.idle[n-1] = nil
+	c.idle = c.idle[:n-1]
+	return pg
 }
 
 func (c *conn) release(pg *pgconn.PgConn) {
