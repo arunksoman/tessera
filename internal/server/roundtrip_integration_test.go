@@ -123,3 +123,41 @@ func TestImportAdvancesPostgresSequences(t *testing.T) {
 		t.Fatalf("next insert: %+v, want [4 13]", evs)
 	}
 }
+
+// A role that may insert into a table but not change its sequence still imports identity values,
+// as it could before imports moved sequences; only the sequence stays where it was.
+func TestImportWithoutSequenceRights(t *testing.T) {
+	login := func(user, password string) *fixture {
+		return tileFixture(t, postgres.Tile{}, store.Profile{Name: "dev", Tile: "postgres", Values: map[string]string{
+			"host": "127.0.0.1", "user": user, "database": "tessera_test", "port": "55418", "sslmode": "disable",
+		}}, password, "")
+	}
+	owner := login("tessera", "tessera_dev")
+	run := func(stmt string) []execEvent {
+		t.Helper()
+		code, evs, body := owner.exec("dev", "rt", stmt, stmt)
+		if code != 200 || evs[len(evs)-1].T != "end" {
+			t.Fatalf("%s: %d %v %v", stmt, code, evs, body)
+		}
+		return evs
+	}
+	cleanup := func() {
+		run("DROP TABLE IF EXISTS rt_ident_ins")
+		run("DO $$ BEGIN IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'rt_insert_only') THEN REVOKE ALL ON SCHEMA public FROM rt_insert_only; DROP ROLE rt_insert_only; END IF; END $$")
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+	run("CREATE TABLE rt_ident_ins (id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY, v text)")
+	run("CREATE ROLE rt_insert_only LOGIN PASSWORD 'insert_only'")
+	run("GRANT USAGE ON SCHEMA public TO rt_insert_only")
+	run("GRANT SELECT, INSERT ON rt_ident_ins TO rt_insert_only")
+
+	f := login("rt_insert_only", "insert_only")
+	ref, _ := json.Marshal([]map[string]string{{"kind": "schema", "name": "public"}, {"kind": "table", "name": "rt_ident_ins"}})
+	if w := f.raw("POST", "/api/conns/dev/import?ref="+url.QueryEscape(string(ref)), "text/csv", "id,v\n7,a\n"); w.Code != 200 {
+		t.Fatalf("import: %d %s", w.Code, w.Body)
+	}
+	if evs := run("SELECT id FROM rt_ident_ins"); len(evs) < 2 || fmt.Sprint(evs[1].Rows) != "[[7]]" {
+		t.Fatalf("rows: %+v", evs)
+	}
+}
