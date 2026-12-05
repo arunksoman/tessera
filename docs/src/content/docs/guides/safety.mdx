@@ -59,7 +59,7 @@ Read-only mode is a guardrail, not a security boundary. A statement can call a f
 
 Edits in the grid and changes in the table designer never run directly. They become a **plan**: the exact statements, shown to you before anything runs. The text you preview is the text that runs; tess checks a hash of the plan when you apply it.
 
-- Edits run in one transaction. Each `UPDATE` matches the row by its key and by the values you saw, so if the row changed since you loaded it, the update matches nothing, everything rolls back, and you see a conflict.
+- Edits run in one transaction. Each `UPDATE` matches the row by its key and by the values you saw, so if the row changed since you loaded it, the update matches nothing, everything rolls back, and you see a conflict. The values are compared exactly, byte for byte, not under the column's collation, so a change to case, accents, or trailing spaces is a conflict too. Search and filters still follow the collation.
 - Structure changes say whether they are atomic. MySQL and MariaDB commit each DDL statement on its own, so the preview warns you that a failure halfway leaves earlier steps applied.
 - Applying on a production connection asks for the connection's name.
 - Rename, truncate, and drop from the tree's menu ask you to type the connection's name.

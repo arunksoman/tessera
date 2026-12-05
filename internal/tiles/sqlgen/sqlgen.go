@@ -19,7 +19,11 @@ type Dialect struct {
 	// Text renders a quoted column as the text the server sends, so a guard compares what the
 	// user saw and works on types without an equality operator.
 	Text func(column string) string
-	Like string // case-insensitive LIKE
+	// Exact makes a comparison of that text exact, ignoring the column's collation, so a guard
+	// sees a change to case, accents, or trailing spaces. Search keeps the collation. Nil
+	// leaves the comparison as it is.
+	Exact func(text string) string
+	Like  string // case-insensitive LIKE
 	// Escape follows LIKE where backslash is not already its escape character.
 	Escape string
 	// Column renders a field as the expression a browse selects, for types whose value the
@@ -251,11 +255,15 @@ func (d Dialect) update(ref tile.ObjectRef, l tile.Layout, c tile.Change) (tile.
 			// Bytes as text depend on the connection's character set, so compare them as bytes.
 			write(d.Quote(name) + " = ")
 			bind(old)
-		} else if e, ok := d.expr(l.Fields[fieldIndex(l, name)]); ok {
-			write(e + " = ")
-			bind(old)
 		} else {
-			write(d.Text(d.Quote(name)) + " = ")
+			text := d.Text(d.Quote(name))
+			if e, ok := d.expr(l.Fields[fieldIndex(l, name)]); ok {
+				text = e
+			}
+			if d.Exact != nil {
+				text = d.Exact(text)
+			}
+			write(text + " = ")
 			bind(old)
 		}
 	}

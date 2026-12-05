@@ -584,6 +584,7 @@ var dialect = sqlgen.Dialect{
 	Quote:  func(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` },
 	Mark:   func(i int) string { return "$" + strconv.Itoa(i) },
 	Text:   func(c string) string { return c + "::text" },
+	Exact:  func(c string) string { return c + ` COLLATE "C"` },
 	Like:   "ILIKE",
 	Begin:  "BEGIN",
 	Family: sqlgen.FamilyPostgres,
