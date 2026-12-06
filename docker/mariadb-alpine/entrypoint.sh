@@ -10,7 +10,7 @@ if [ ! -d /var/lib/mysql/mysql ]; then
 	pid=$!
 	until mariadb-admin --socket=/run/mysqld/boot.sock ping --silent 2>/dev/null; do sleep 0.2; done
 
-	mariadb --socket=/run/mysqld/boot.sock <<SQL
+	mariadb --socket=/run/mysqld/boot.sock -uroot <<SQL
 ALTER USER 'root'@'localhost' IDENTIFIED BY '${MARIADB_ROOT_PASSWORD}';
 CREATE USER 'root'@'%' IDENTIFIED BY '${MARIADB_ROOT_PASSWORD}';
 GRANT ALL ON *.* TO 'root'@'%' WITH GRANT OPTION;
