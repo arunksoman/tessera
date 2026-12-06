@@ -151,10 +151,13 @@ func Open(dir string) (*Store, error) {
 	path := filepath.Join(dir, stateFile)
 	// Every transaction takes the write lock when it begins: a deferred one that reads and then
 	// writes, as AddAudit does, fails at once when another writer got there in between.
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?_pragma=busy_timeout(5000)&_txlock=immediate")
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?_pragma=busy_timeout(10000)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
+	// One connection: writers in this process queue for it in turn, and only another process
+	// meets SQLite's busy wait, which retries by sleeping and so can starve a writer under load.
+	db.SetMaxOpenConns(1)
 	s := &Store{dir: dir, db: db}
 	if err := s.setUp(path); err != nil {
 		db.Close()
