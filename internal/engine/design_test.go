@@ -361,3 +361,42 @@ func TestLoadIsAuditedWithoutHistory(t *testing.T) {
 		t.Fatalf("audit = %d, %v", n, err)
 	}
 }
+
+// A plan that runs in one transaction is audited before it commits, so when the audit entry
+// cannot be written the records are rolled back, and a retry cannot add them twice. A plan
+// that cannot roll back keeps its records and says so.
+func TestLoadRollsBackWhenItCannotBeAudited(t *testing.T) {
+	for _, tc := range []struct {
+		perItem bool
+		n       int64
+		last    string
+	}{{false, 0, "ROLLBACK"}, {true, 3, "COMMIT"}} {
+		fx := setup(t, store.Profile{})
+		fx.f.perItem = tc.perItem
+		fx.s.Close() // every history and audit write now fails
+		n, err := fx.conn.Load(context.Background(), fakeRef, []string{"n"}, records(3), RunOptions{})
+		if n != tc.n || err == nil || !strings.Contains(err.Error(), "recording") {
+			t.Fatalf("per item %v: n = %d, err = %v", tc.perItem, n, err)
+		}
+		if got := fx.f.executed[len(fx.f.executed)-1]; got != tc.last {
+			t.Fatalf("per item %v: executed %q", tc.perItem, fx.f.executed)
+		}
+	}
+}
+
+// A commit that fails after the import was recorded adds a second entry that says so.
+func TestLoadRecordsAFailedCommit(t *testing.T) {
+	fx := setup(t, store.Profile{})
+	fx.f.failOn = "COMMIT"
+	n, err := fx.conn.Load(context.Background(), fakeRef, []string{"n"}, records(3), RunOptions{})
+	if n != 0 || err == nil {
+		t.Fatalf("n = %d, err = %v", n, err)
+	}
+	h, _ := fx.s.History("dev", 10)
+	if len(h) != 2 || h[0].Error == "" || h[0].Rows != 0 || h[1].Error != "" || h[1].Rows != 3 {
+		t.Fatalf("history %+v", h)
+	}
+	if audited, err := fx.s.VerifyAudit(); err != nil || audited != 2 {
+		t.Fatalf("audit = %d, %v", audited, err)
+	}
+}

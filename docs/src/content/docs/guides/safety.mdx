@@ -101,7 +101,7 @@ Redaction recognizes these forms; it does not understand every statement. A pass
 
 Every write also goes into the audit log, with the operating system user, the connection, the redacted statement, and the number of rows changed, even when history is off.
 
-An import is one entry in history and one in the audit log, however many batches it takes, such as `-- import into public.customers (id, name, email): 100000 records added`, with the number of records added and any error. The loaded values never reach either. When an import fails part way on a table that cannot roll back, the entry counts the records that stayed. An import refused before anything reaches the database, such as on a read-only connection, records nothing.
+An import is one entry in history and one in the audit log, however many batches it takes, such as `-- import into public.customers (id, name, email): 100000 records added`, with the number of records added and any error. The loaded values never reach either. An import that runs in one transaction is recorded before it commits, so if the entry cannot be written, nothing is added. When an import fails part way on a table that cannot roll back, the entry counts the records that stayed. An import refused before anything reaches the database, such as on a read-only connection, records nothing.
 
 Each audit entry carries the hash of the one before it:
 
