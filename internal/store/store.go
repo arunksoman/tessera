@@ -118,6 +118,13 @@ type Store struct {
 	db  *sql.DB
 }
 
+// lockWrites takes the lock on state.db that every tess process holds while it writes there.
+// SQLite's own busy wait retries by sleeping, so under load a writer can lose every retry to
+// another process and fail; the file lock makes writers wait their turn instead.
+func (s *Store) lockWrites() (unlock func() error, err error) {
+	return statefile.Lock(filepath.Join(s.dir, stateFile))
+}
+
 var migrations = []string{
 	`CREATE TABLE history (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -153,8 +160,7 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	// One connection: writers in this process queue for it in turn, and only another process
-	// meets SQLite's busy wait, which retries by sleeping and so can starve a writer under load.
+	// One connection: writers in this process queue for it in turn; see lockWrites for others.
 	db.SetMaxOpenConns(1)
 	s := &Store{dir: dir, db: db}
 	if err := s.setUp(path); err != nil {
@@ -353,7 +359,12 @@ type HistoryEntry struct {
 }
 
 func (s *Store) AddHistory(e HistoryEntry) error {
-	_, err := s.db.Exec(`INSERT INTO history (at, profile, statement, elapsed_ms, rows, error) VALUES (?, ?, ?, ?, ?, ?)`,
+	unlock, err := s.lockWrites()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = s.db.Exec(`INSERT INTO history (at, profile, statement, elapsed_ms, rows, error) VALUES (?, ?, ?, ?, ?, ?)`,
 		time.Now().UnixMilli(), e.Profile, e.Statement, e.ElapsedMS, e.Rows, e.Error)
 	return err
 }
@@ -381,7 +392,12 @@ func (s *Store) History(profile string, limit int) ([]HistoryEntry, error) {
 
 // PruneHistory keeps only the newest keep entries across all profiles.
 func (s *Store) PruneHistory(keep int) error {
-	_, err := s.db.Exec(`DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT ?)`, keep)
+	unlock, err := s.lockWrites()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = s.db.Exec(`DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT ?)`, keep)
 	return err
 }
 
@@ -404,6 +420,11 @@ func auditHash(prev string, at int64, e AuditEntry) string {
 // AddAudit appends to a hash chain. The chain shows tampering; it cannot prevent it against
 // someone with file access, so forward to syslog when that matters.
 func (s *Store) AddAudit(e AuditEntry) error {
+	unlock, err := s.lockWrites()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -462,6 +483,11 @@ func clearMarker(e AuditEntry, prev string) bool {
 // redact, and returns how many entries went. The new chain starts with an entry naming who
 // cleared it, how many entries went, and the hash of the last, so verify reports the gap.
 func (s *Store) ClearAudit(actor string) (int64, error) {
+	unlock, err := s.lockWrites()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
@@ -510,6 +536,11 @@ func (s *Store) AuditCleared() (string, error) {
 // ClearHistory deletes a profile's history, or all of it when profile is empty, and returns
 // how many entries went.
 func (s *Store) ClearHistory(profile string) (int64, error) {
+	unlock, err := s.lockWrites()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	res, err := s.db.Exec(`DELETE FROM history WHERE ? = '' OR profile = ?`, profile, profile)
 	if err != nil {
 		return 0, err
