@@ -535,7 +535,7 @@ Store only the 32-byte master key in the keychain, not whole profiles. `zalando/
 - SBOM (CycloneDX) with each release. Signed SLSA provenance through GitHub attestations, which use Sigstore keyless signing, so no separate `cosign` step is needed.
 - `govulncheck` on each supported `GOOS`, because its analysis depends on the target platform. `osv-scanner` for npm.
 - `npm ci --ignore-scripts`, a committed lockfile, and a dependency allowlist check in CI that fails on any new direct dependency without a justification entry.
-- Fuzz tests for the lexer, wire format, and CSV parser. External security audit before v1.0.
+- Fuzz tests for the lexer, wire format, and CSV parser.
 
 ## 9. Performance strategy
 
@@ -813,9 +813,9 @@ Every item can change the design, so these run before anything else.
 - Import with streaming; SQL and XLSX export; `pg_dump` and `mysqldump` helpers.
 - Plan tree view, saved queries, command palette, full TUI forms.
 - Single administrator on a server, with a Helm chart. Multi-user (accounts, OIDC, roles, rate limits) comes after 1.0.
-- Kerberos for PostgreSQL. Security audit. Signed releases.
+- Kerberos for PostgreSQL. Signed releases.
 
-**Exit:** v1.0, external audit findings resolved.
+**Exit:** v1.0.
 
 ### Phase 3, NoSQL (about 4 to 6 months)
 

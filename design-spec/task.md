@@ -381,7 +381,6 @@ After 1.0, except the single admin account, which is under Phase 1, Web server.
 - [x] Include the web app in releases, once `tess serve` exists
 - [ ] Nightly benchmarks on fixed hardware, with published results
 - [x] User docs and a threat model page: an Astro Starlight site in `docs/`, published to GitHub Pages on release tags and on demand
-- [ ] External security audit, with findings resolved
 - [ ] Release v1.0
 
-**Exit:** v1.0 is released with audit findings resolved.
+**Exit:** v1.0 is released.
