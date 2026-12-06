@@ -43,6 +43,7 @@ tess tui local
 | `secrets.json` | Passwords, encrypted with AES-256-GCM |
 | `secrets.salt` | The salt for `TESSERA_PASSPHRASE`, when used |
 | `state.db` | History and the audit log, in SQLite |
+| `*.lock` | Empty files that tess processes lock while they change the file of the same name. Safe to delete when no tess runs. |
 | `plugins/NAME/` | An installed plugin's binary and its `plugin.json` record with the pinned hash |
 
 ## config.toml
@@ -50,10 +51,12 @@ tess tui local
 You do not need to create `config.toml`. tess writes it the first time you add a profile or change a setting, and works without one until then. To set something by hand, open the existing file in the config directory and edit it; create it there only if it does not exist yet.
 
 <Aside type="caution" title="tess rewrites the whole file">
-Whenever tess saves a profile or a setting, it writes `config.toml` again from what it understood. **Comments are dropped, and so are keys tess does not know, including misspelled ones**: `allow_in_sever = true` is ignored without a warning, and gone after the next save. After a hand edit, check that tess sees it, for example with `tess profile list`.
+Whenever tess saves a profile or a setting, it writes `config.toml` again from what it understood, so **comments are dropped**. A key tess does not know, including a misspelled one such as `allow_in_sever = true`, is ignored when reading. tess then refuses to save, naming the key, rather than drop it: fix or remove it, or use the newer tess that wrote it. After a hand edit, check that tess sees it, for example with `tess profile list`.
 </Aside>
 
-- tess writes the file atomically, to `config.toml.tmp` and then renamed into place, with mode `0600`, so a crash never leaves it half written.
+- tess writes the file atomically, to a temporary file in the same directory that is then renamed into place, with mode `0600`, so a crash never leaves it half written.
+- Several tess processes can share the config directory, such as `tess serve` and the CLI. Each change to `config.toml` or `secrets.json` reads the file again and writes it back while holding a lock that every tess process respects (`config.toml.lock`, `secrets.json.lock`), so no process loses another's change. History and the audit log in `state.db` are shared the same way.
+- You can edit `config.toml` while tess runs: the next change tess makes reads your edit first and keeps it. Your editor does not take the lock, so an edit saved at the very moment tess saves can still be lost; save, then check.
 - A TOML syntax error makes every command that reads the file fail with `config.toml:` and the parser's message, until you fix it.
 - Profile names, as in `[profiles.NAME]`, use letters, digits, `_`, `.`, and `-`.
 

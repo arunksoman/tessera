@@ -15,11 +15,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
-	"sync"
 
 	"github.com/arunksoman/tessera/internal/redact"
-
+	"github.com/arunksoman/tessera/internal/statefile"
 	"github.com/zalando/go-keyring"
 	"golang.org/x/crypto/argon2"
 )
@@ -72,27 +70,51 @@ func MasterKey(dir string) ([]byte, error) {
 		}
 		return argon2.IDKey([]byte(pass), salt, 3, 64*1024, 4, KeySize), nil
 	}
-	return keychainKey()
+	return keychainKey(dir)
 }
 
-func keychainKey() ([]byte, error) {
-	stored, err := keyring.Get(keyringService, keyringAccount)
-	if err == nil {
-		key, err := hex.DecodeString(stored)
-		if err != nil || len(key) != KeySize {
-			return nil, errors.New("the master key in the OS keychain is corrupt")
-		}
-		return key, nil
-	}
+// setKeychain is keyring.Set, replaced in tests.
+var setKeychain = keyring.Set
+
+// keychainKey creates the key on first use under the vault's lock, so two processes on one
+// config directory started together, such as tess serve and the CLI, cannot each create one.
+// It then uses the key read back from the keychain, never its own copy, so even a process on
+// another directory that wrote in between cannot leave secrets sealed with a lost key.
+func keychainKey(dir string) ([]byte, error) {
+	key, err := readKeychainKey()
 	if !errors.Is(err, keyring.ErrNotFound) {
-		return nil, noKeychain(err)
+		return key, err
 	}
-	key := make([]byte, KeySize)
+	unlock, err := statefile.Lock(filepath.Join(dir, vaultFile))
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if key, err := readKeychainKey(); !errors.Is(err, keyring.ErrNotFound) {
+		return key, err
+	}
+	key = make([]byte, KeySize)
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
-	if err := keyring.Set(keyringService, keyringAccount, hex.EncodeToString(key)); err != nil {
+	if err := setKeychain(keyringService, keyringAccount, hex.EncodeToString(key)); err != nil {
 		return nil, noKeychain(err)
+	}
+	return readKeychainKey()
+}
+
+// readKeychainKey returns keyring.ErrNotFound unwrapped when there is no key yet.
+func readKeychainKey() ([]byte, error) {
+	stored, err := keyring.Get(keyringService, keyringAccount)
+	if errors.Is(err, keyring.ErrNotFound) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, noKeychain(err)
+	}
+	key, err := hex.DecodeString(stored)
+	if err != nil || len(key) != KeySize {
+		return nil, errors.New("the master key in the OS keychain is corrupt")
 	}
 	return key, nil
 }
@@ -102,8 +124,15 @@ func noKeychain(err error) error {
 		err, EnvKeyFile, KeySize, EnvPassphrase)
 }
 
+// loadSalt creates the salt on first use under the vault's lock, so that two processes started
+// together cannot each write one, and returns what is on disk, never its own copy.
 func loadSalt(dir string) ([]byte, error) {
 	path := filepath.Join(dir, saltFile)
+	unlock, err := statefile.Lock(filepath.Join(dir, vaultFile))
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	salt, err := os.ReadFile(path)
 	if err == nil {
 		return salt, nil
@@ -115,14 +144,17 @@ func loadSalt(dir string) ([]byte, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return nil, err
 	}
-	return salt, writePrivate(path, salt)
+	if err := statefile.Write(path, salt); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
 }
 
-// Vault is an encrypted name-to-secret file.
+// Vault is an encrypted name-to-secret file. Every read and change holds a lock that other
+// tess processes respect, so two processes never lose each other's secrets.
 type Vault struct {
 	path string
 	aead cipher.AEAD
-	mu   sync.Mutex
 }
 
 func OpenVault(dir string, key []byte) (*Vault, error) {
@@ -138,6 +170,21 @@ func OpenVault(dir string, key []byte) (*Vault, error) {
 		return nil, err
 	}
 	return &Vault{path: filepath.Join(dir, vaultFile), aead: aead}, nil
+}
+
+// locked runs f on the vault's contents under the lock. A reader takes it too, because on
+// Windows a reader holding the file open makes a writer's rename fail.
+func (v *Vault) locked(f func(map[string]string) error) error {
+	unlock, err := statefile.Lock(v.path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	m, err := v.load()
+	if err != nil {
+		return err
+	}
+	return f(m)
 }
 
 func (v *Vault) load() (map[string]string, error) {
@@ -157,18 +204,19 @@ func (v *Vault) save(m map[string]string) error {
 	if err != nil {
 		return err
 	}
-	return writePrivate(v.path, raw)
+	return statefile.Write(v.path, raw)
 }
 
 // Get returns nil if the secret is not set.
 func (v *Vault) Get(name string) ([]byte, error) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	m, err := v.load()
-	if err != nil {
+	var enc string
+	var ok bool
+	if err := v.locked(func(m map[string]string) error {
+		enc, ok = m[name]
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	enc, ok := m[name]
 	if !ok {
 		return nil, nil
 	}
@@ -186,54 +234,20 @@ func (v *Vault) Get(name string) ([]byte, error) {
 }
 
 func (v *Vault) Set(name string, value []byte) error {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	m, err := v.load()
-	if err != nil {
-		return err
-	}
 	nonce := make([]byte, v.aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return err
 	}
-	m[name] = base64.StdEncoding.EncodeToString(v.aead.Seal(nonce, nonce, value, []byte(name)))
-	return v.save(m)
+	sealed := base64.StdEncoding.EncodeToString(v.aead.Seal(nonce, nonce, value, []byte(name)))
+	return v.locked(func(m map[string]string) error {
+		m[name] = sealed
+		return v.save(m)
+	})
 }
 
 func (v *Vault) Delete(name string) error {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	m, err := v.load()
-	if err != nil {
-		return err
-	}
-	delete(m, name)
-	return v.save(m)
-}
-
-// writePrivate replaces a file atomically, readable only by the owner.
-func writePrivate(path string, data []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	// Chmod is unsupported on Windows, where ACLs inherit from the user profile.
-	if runtime.GOOS != "windows" {
-		if err := tmp.Chmod(0o600); err != nil {
-			tmp.Close()
-			return err
-		}
-	}
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return v.locked(func(m map[string]string) error {
+		delete(m, name)
+		return v.save(m)
+	})
 }

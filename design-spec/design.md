@@ -639,6 +639,7 @@ tessera/
 | `github.com/go-sql-driver/mysql` | The standard MySQL driver. TLS, Unix sockets, custom dial, custom auth plugins. | Writing a protocol client |
 | `charm.land/bubbletea/v2`, `charm.land/bubbles/v2`, `charm.land/lipgloss/v2` | Required by the brief. Note the v2 module path and API changes (`KeyPressMsg`, no `AdaptiveColor`). | |
 | `golang.org/x/term` | Reads passwords without echo, and detects a terminal, in the CLI. Maintained by the Go team. | Per-OS console code |
+| `golang.org/x/sys` | `flock` and `LockFileEx`, a lock across processes for `config.toml`, the vault, and the first-use key and salt, so `tess serve` and the CLI never lose each other's changes. Maintained by the Go team, and already required by `x/term` and the SQLite driver. | Lock files made with `O_EXCL`, which a crash leaves behind; calling `kernel32.dll` by hand |
 | `modernc.org/sqlite` | Pure-Go SQLite for state and for the SQLite tile, supporting `CGO_ENABLED=0` on all targets. It is the largest binary contributor, so measure it in M0. | `mattn/go-sqlite3` (cgo); `bbolt` (no query or search for history) |
 | `github.com/zalando/go-keyring` | OS keychain on all three platforms. Small. | Per-OS code |
 | `github.com/BurntSushi/toml` | Human-edited config. No transitive dependencies. | YAML libraries, larger and riskier |
