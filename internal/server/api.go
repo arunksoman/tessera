@@ -410,38 +410,25 @@ func (s *Server) saveProfile(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	st := a.e.Store()
 	if in.From != "" && in.From != name {
-		if _, err := st.Profile(in.From); err != nil {
+		if _, err := a.e.Store().Profile(in.From); err != nil {
 			fail(w, badf("cannot rename: %v", err))
 			return
 		}
 	}
-	if err := st.SaveProfile(p); err != nil {
+	secrets := map[string][]byte{}
+	for k, v := range in.Secrets {
+		if v != "" { // empty keeps the saved secret, where the engine allows it
+			secrets[k] = []byte(v)
+		}
+	}
+	// A new or renamed profile never takes another's name: the engine refuses it.
+	if err := a.e.SaveProfile(p, store.SaveOptions{From: in.From}, secrets); err != nil {
 		fail(w, badRequest{err})
 		return
 	}
-	for k, v := range in.Secrets {
-		if v == "" {
-			continue // empty keeps the saved secret
-		}
-		if err := a.e.SetSecret(name, k, []byte(v)); err != nil {
-			fail(w, err)
-			return
-		}
-	}
 	if in.From != "" && in.From != name {
-		t, _ := a.e.Tile(p.Tile)
-		for _, f := range t.Manifest().ConnForm.Fields {
-			if _, typed := in.Secrets[f.Name]; f.Type == "secret" && (!typed || in.Secrets[f.Name] == "") {
-				if err := a.e.MoveSecret(in.From, name, f.Name); err != nil {
-					fail(w, err)
-					return
-				}
-			}
-		}
 		a.forget(in.From)
-		st.DeleteProfile(in.From)
 	}
 	a.forget(name)
 
@@ -479,22 +466,14 @@ func (a *api) forget(profile string) {
 func (s *Server) deleteProfile(w http.ResponseWriter, r *http.Request) {
 	a := s.api
 	name := r.PathValue("name")
-	p, err := a.e.Store().Profile(name)
-	if err != nil {
+	if _, err := a.e.Store().Profile(name); err != nil {
 		fail(w, fmt.Errorf("%w: %q", errNoProfile, name))
 		return
 	}
 	a.forget(name)
-	if err := a.e.Store().DeleteProfile(name); err != nil {
+	if err := a.e.DeleteProfile(name); err != nil {
 		fail(w, err)
 		return
-	}
-	if t, ok := a.e.Tile(p.Tile); ok {
-		for _, f := range t.Manifest().ConnForm.Fields {
-			if f.Type == "secret" {
-				a.e.DeleteSecret(name, f.Name)
-			}
-		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -1,7 +1,7 @@
 // Run with: npm test
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { colorOf, colors, filterProfiles, parseRecent, relativeTime, renameRecent, summary, touchRecent } from '../src/lib/connections.ts';
+import { colorOf, colors, filterProfiles, parseRecent, relativeTime, renameRecent, serverChanged, summary, touchRecent } from '../src/lib/connections.ts';
 
 const profile = (name, values = {}, tile = 'postgres') => ({ name, tile, readOnly: false, noHistory: false, values, secrets: {} });
 
@@ -61,4 +61,15 @@ test('filterProfiles matches name, database type, and address', () => {
 	assert.deepEqual(filterProfiles(ps, 'SHOP').map((p) => p.name), ['shop-prod']);
 	assert.deepEqual(filterProfiles(ps, 'mysql').map((p) => p.name), ['blog']);
 	assert.deepEqual(filterProfiles(ps, 'db1').map((p) => p.name), ['shop-prod']);
+});
+
+test('serverChanged says when a saved password must be entered again', () => {
+	const p = profile('app', { host: 'db', port: '5432', database: 'shop' });
+	assert.equal(serverChanged(p, 'postgres', { host: 'db', port: '5432', database: 'other' }), false);
+	assert.equal(serverChanged(p, 'postgres', { host: 'db2', port: '5432' }), true);
+	assert.equal(serverChanged(p, 'postgres', { host: 'db', port: '6432' }), true);
+	assert.equal(serverChanged(p, 'postgres', { host: 'db', port: '5432', sslmode: 'disable' }), true);
+	assert.equal(serverChanged(p, 'postgres', { host: 'db', port: '5432', socket: '/run' }), true);
+	assert.equal(serverChanged(p, 'mysql', { host: 'db', port: '5432' }), true);
+	assert.equal(serverChanged(undefined, 'postgres', { host: 'db' }), false);
 });

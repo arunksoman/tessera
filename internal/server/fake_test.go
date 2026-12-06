@@ -336,7 +336,7 @@ func newFixtureAt(t *testing.T, cfg Config, profiles ...store.Profile) *fixture 
 		if p.Tile == "" {
 			p.Tile = "fake"
 		}
-		if err := st.SaveProfile(p); err != nil {
+		if err := st.SaveProfile(p, store.SaveOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -455,7 +455,7 @@ func TestOpenPrunesHistoryToTheRetentionSetting(t *testing.T) {
 func TestManagerReusesCapsAndClosesIdle(t *testing.T) {
 	fx := setup(t, store.Profile{})
 	for _, name := range []string{"a", "b"} {
-		if err := fx.s.SaveProfile(store.Profile{Name: name, Tile: "fake"}); err != nil {
+		if err := fx.s.SaveProfile(store.Profile{Name: name, Tile: "fake"}, store.SaveOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	}

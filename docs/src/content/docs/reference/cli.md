@@ -13,7 +13,7 @@ Flags may come before or after positional arguments. `tess help` prints a summar
 tess profile add NAME --tile TILE [flags]
 ```
 
-Saves a connection profile, replacing one with the same name. Names use letters, digits, `_`, `.`, and `-`.
+Saves a new connection profile. Names use letters, digits, `_`, `.`, and `-`. A name that another profile has is refused unless `--replace` is given.
 
 | Flag | Meaning |
 |---|---|
@@ -29,6 +29,7 @@ Saves a connection profile, replacing one with the same name. Names use letters,
 | `--read-only` | Refuse writes, and ask the server to enforce read-only |
 | `--no-history` | Keep no statement history; writes are still audited |
 | `--password-stdin` | Read the password from standard input (without echo on a terminal) and store it encrypted |
+| `--replace` | Replace a profile of the same name. Its stored secrets are dropped, so they never reach the new host. |
 
 Weak settings, such as TLS that does not verify, print warnings.
 
@@ -38,7 +39,7 @@ Prints one line per profile: name, tile, host, and `[production]` or `[read-only
 
 ## tess profile rm NAME
 
-Deletes the profile and its stored password.
+Deletes the profile and every secret stored for it, even when the plugin it was for is not installed.
 
 ## tess connect NAME
 

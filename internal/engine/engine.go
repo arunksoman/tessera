@@ -112,32 +112,110 @@ func (e *Engine) Warnings(p store.Profile) []string {
 // Store returns the engine's store, for front-ends that manage profiles.
 func (e *Engine) Store() *store.Store { return e.store }
 
-// SetSecret stores one of a profile's secrets in the vault.
-func (e *Engine) SetSecret(profile, name string, value []byte) error {
-	return e.vault.Set(SecretName(profile, name), value)
-}
-
 // HasSecret reports whether a profile's secret is set, without revealing it.
 func (e *Engine) HasSecret(profile, name string) (bool, error) {
 	v, err := e.vault.Get(SecretName(profile, name))
 	return len(v) > 0, err
 }
 
-// DeleteSecret removes one of a profile's secrets from the vault.
-func (e *Engine) DeleteSecret(profile, name string) error {
-	return e.vault.Delete(SecretName(profile, name))
+// ErrSecretNeeded refuses to keep a saved secret for a profile that now reaches another server.
+var ErrSecretNeeded = errors.New("a saved secret must be entered again")
+
+// endpointKeys are the settings that say which server a profile reaches. When one changes, a
+// saved password would be sent to a server it was not given for.
+var endpointKeys = []string{"host", "port", "socket", "sslmode", "tlsmode"}
+
+// SaveProfile saves a profile and its secrets, for every front-end. secrets holds the ones the
+// user typed; a secret left out keeps the saved one, but only while the profile still reaches
+// the same server: when its tile, host, port, socket, or TLS mode changes, a saved secret must
+// be entered again. A profile that a rename or Replace takes the name of loses all its
+// secrets, so none of them reach another server.
+func (e *Engine) SaveProfile(p store.Profile, opt store.SaveOptions, secrets map[string][]byte) error {
+	var fields []tile.FormField
+	defaults := map[string]string{}
+	if t, ok := e.tiles[p.Tile]; ok {
+		for _, f := range t.Manifest().ConnForm.Fields {
+			if f.Type == "secret" {
+				fields = append(fields, f)
+			}
+			defaults[f.Name] = f.Default
+		}
+	}
+	// A form fills in defaults, so an empty value and the default are the same setting.
+	value := func(p store.Profile, k string) string {
+		if v := p.Values[k]; v != "" {
+			return v
+		}
+		return defaults[k]
+	}
+	kept := map[string][]byte{} // saved secrets of the edited profile that stay
+	if opt.From != "" {
+		old, err := e.store.Profile(opt.From)
+		if err != nil {
+			return err
+		}
+		changed := ""
+		if old.Tile != p.Tile {
+			changed = "database type"
+		}
+		for _, k := range endpointKeys {
+			if changed == "" && value(old, k) != value(p, k) {
+				changed = k
+			}
+		}
+		for _, f := range fields {
+			if len(secrets[f.Name]) > 0 {
+				continue
+			}
+			v, err := e.vault.Get(SecretName(opt.From, f.Name))
+			if err != nil {
+				return err
+			}
+			if len(v) == 0 {
+				continue
+			}
+			if changed != "" {
+				return fmt.Errorf("%w: %s, because the %s changed", ErrSecretNeeded, f.Label, changed)
+			}
+			kept[f.Name] = v
+		}
+	}
+	if err := e.store.SaveProfile(p, opt); err != nil {
+		return err
+	}
+	if opt.From != p.Name {
+		// A new or renamed profile starts with no secrets: drop any left by a profile it
+		// replaced, then bring the edited profile's along.
+		if err := e.vault.DeletePrefix(p.Name + "/"); err != nil {
+			return err
+		}
+		for name, v := range kept {
+			if err := e.vault.Set(SecretName(p.Name, name), v); err != nil {
+				return err
+			}
+		}
+		if opt.From != "" {
+			if err := e.vault.DeletePrefix(opt.From + "/"); err != nil {
+				return err
+			}
+		}
+	}
+	for name, v := range secrets {
+		if len(v) > 0 {
+			if err := e.vault.Set(SecretName(p.Name, name), v); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
-// MoveSecret keeps a secret when a profile is renamed.
-func (e *Engine) MoveSecret(from, to, name string) error {
-	v, err := e.vault.Get(SecretName(from, name))
-	if err != nil || len(v) == 0 {
+// DeleteProfile removes a profile and every secret it has, whether or not its tile is loaded.
+func (e *Engine) DeleteProfile(name string) error {
+	if err := e.store.DeleteProfile(name); err != nil {
 		return err
 	}
-	if err := e.vault.Set(SecretName(to, name), v); err != nil {
-		return err
-	}
-	return e.vault.Delete(SecretName(from, name))
+	return e.vault.DeletePrefix(name + "/")
 }
 
 // Tiles returns the registered tiles sorted by ID.

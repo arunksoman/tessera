@@ -26,7 +26,7 @@ func saveMany(dir, prefix string, n int) int {
 	}
 	defer s.Close()
 	for i := range n {
-		if err := s.SaveProfile(Profile{Name: fmt.Sprintf("%s%d", prefix, i), Tile: "postgres"}); err != nil {
+		if err := s.SaveProfile(Profile{Name: fmt.Sprintf("%s%d", prefix, i), Tile: "postgres"}, SaveOptions{}); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
@@ -106,7 +106,7 @@ func TestSaveRefusesToDropUnknownKeys(t *testing.T) {
 		t.Fatalf("reading should still work: %+v, %v", p, err)
 	}
 	for name, save := range map[string]func() error{
-		"profile":  func() error { return s.SaveProfile(Profile{Name: "other", Tile: "mysql"}) },
+		"profile":  func() error { return s.SaveProfile(Profile{Name: "other", Tile: "mysql"}, SaveOptions{}) },
 		"delete":   func() error { return s.DeleteProfile("dev") },
 		"settings": func() error { return s.SaveSettings(Settings{Theme: "dark"}) },
 		"plugins":  func() error { return s.SavePluginSettings(PluginSettings{AllowInServer: true}) },

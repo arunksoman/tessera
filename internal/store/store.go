@@ -296,7 +296,22 @@ var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
 var secretKey = regexp.MustCompile(`(?i)pass|pwd|secret|token`)
 
-func (s *Store) SaveProfile(p Profile) error {
+// ErrProfileExists refuses a new or renamed profile whose name another profile has.
+var ErrProfileExists = errors.New("a connection with this name already exists")
+
+// SaveOptions say which profile a save changes.
+type SaveOptions struct {
+	// From names the profile being edited: empty for a new one. A different name renames it,
+	// in the same write.
+	From string
+	// Replace lets a new or renamed profile take the name of another, which it replaces.
+	Replace bool
+}
+
+// SaveProfile saves p. A profile of the same name is replaced only when it is the one being
+// edited or Replace is set, so no front-end can overwrite another connection by accident.
+// Secrets are the caller's to move or remove; see engine.Engine.SaveProfile.
+func (s *Store) SaveProfile(p Profile, opt SaveOptions) error {
 	if !validName.MatchString(p.Name) || strings.Contains(p.Name, "..") {
 		return fmt.Errorf("invalid profile name %q: use letters, digits, '_', '.', and '-'", p.Name)
 	}
@@ -306,6 +321,17 @@ func (s *Store) SaveProfile(p Profile) error {
 		}
 	}
 	return s.updateConfig(func(c *config) error {
+		if opt.From != "" {
+			if _, ok := c.Profiles[opt.From]; !ok {
+				return fmt.Errorf("no profile named %q", opt.From)
+			}
+		}
+		if _, taken := c.Profiles[p.Name]; taken && opt.From != p.Name && !opt.Replace {
+			return fmt.Errorf("%w: %q", ErrProfileExists, p.Name)
+		}
+		if opt.From != "" {
+			delete(c.Profiles, opt.From)
+		}
 		c.Profiles[p.Name] = p
 		return nil
 	})

@@ -31,7 +31,7 @@ const usage = `tess: a universal database client
 
 Usage:
   tess profile add NAME --tile TILE [--host H] [--port N] [--user U] [--database D] [--set KEY=VALUE]...
-                        [--tls MODE] [--env production] [--read-only] [--no-history] [--password-stdin]
+                        [--tls MODE] [--env production] [--read-only] [--no-history] [--password-stdin] [--replace]
   tess profile list
   tess profile rm NAME
   tess connect NAME
@@ -248,10 +248,8 @@ func (a *App) profile(args []string) error {
 			return err
 		}
 		defer st.Close()
-		if err := st.DeleteProfile(args[1]); err != nil {
-			return err
-		}
-		return vault.Delete(engine.SecretName(args[1], "password"))
+		// No tile is needed: every secret of the profile goes, whichever plugin it was for.
+		return engine.New(st, vault, actor()).DeleteProfile(args[1])
 	}
 	return usageErr("unknown profile command %q", args[0])
 }
@@ -269,6 +267,7 @@ func (a *App) profileAdd(args []string) error {
 	readOnly := fs.Bool("read-only", false, "refuse writes")
 	noHistory := fs.Bool("no-history", false, "record no statement history; audit still records writes")
 	pwStdin := fs.Bool("password-stdin", false, "read the password from standard input")
+	replace := fs.Bool("replace", false, "replace a profile of the same name, and drop its secrets")
 	extra := map[string]string{}
 	fs.Func("set", "set connection form field `KEY=VALUE`, for fields without a flag; repeatable", func(v string) error {
 		k, val, ok := strings.Cut(v, "=")
@@ -312,17 +311,18 @@ func (a *App) profileAdd(args []string) error {
 		}
 		values[key] = *tlsMode
 	}
+	typed := map[string][]byte{}
 	if *pwStdin {
 		pw, err := a.readSecret()
 		if err != nil {
 			return err
 		}
-		if err := vault.Set(engine.SecretName(rest[0], "password"), pw); err != nil {
-			return err
-		}
+		typed["password"] = pw
 	}
 	p := store.Profile{Name: rest[0], Tile: *tileID, Env: *envTag, ReadOnly: *readOnly, NoHistory: *noHistory, Values: values}
-	if err := st.SaveProfile(p); err != nil {
+	if err := e.SaveProfile(p, store.SaveOptions{Replace: *replace}, typed); errors.Is(err, store.ErrProfileExists) {
+		return fmt.Errorf("%w: pass --replace to replace it, which also drops its saved password", err)
+	} else if err != nil {
 		return err
 	}
 	for _, w := range e.Warnings(p) {

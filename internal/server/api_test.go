@@ -178,7 +178,7 @@ func TestProfileLifecycle(t *testing.T) {
 	}
 
 	// Renaming without retyping the password keeps it.
-	body = map[string]any{"from": "app", "tile": "fake", "values": map[string]string{"host": "db"}}
+	body = map[string]any{"from": "app", "tile": "fake", "values": map[string]string{"host": "db", "port": "5432"}}
 	if code := f.call("PUT", "/api/profiles/app2", body, &saved); code != 200 || !saved.Connected {
 		t.Fatalf("rename: %d %+v", code, saved)
 	}
@@ -187,9 +187,17 @@ func TestProfileLifecycle(t *testing.T) {
 		t.Fatalf("after rename %+v", list)
 	}
 
+	// A new host needs the password again, so it never reaches a server it was not given for.
+	var refused struct{ Error string }
+	body = map[string]any{"from": "app2", "tile": "fake", "values": map[string]string{"host": "elsewhere", "port": "5432"}}
+	if code := f.call("PUT", "/api/profiles/app2", body, &refused); code != http.StatusBadRequest || !strings.Contains(refused.Error, "Password") {
+		t.Fatalf("host change: %d %+v", code, refused)
+	}
+
 	// A failed connection still saves, and says why.
 	f.db.failOpen = true
-	if code := f.call("PUT", "/api/profiles/app2", map[string]any{"tile": "fake", "values": map[string]string{"host": "x"}}, &saved); code != 200 || saved.Connected || saved.Error == "" {
+	body = map[string]any{"from": "app2", "tile": "fake", "values": map[string]string{"host": "x"}, "secrets": map[string]string{"password": "pw2"}}
+	if code := f.call("PUT", "/api/profiles/app2", body, &saved); code != 200 || saved.Connected || saved.Error == "" {
 		t.Fatalf("failed connect: %d %+v", code, saved)
 	}
 	f.db.failOpen = false
@@ -766,5 +774,38 @@ func TestVersion(t *testing.T) {
 	var v struct{ Version string }
 	if code := f.call("GET", "/api/version", nil, &v); code != 200 || v.Version != "1.2.3" {
 		t.Fatalf("%d %+v", code, v)
+	}
+}
+
+// A new or renamed connection never replaces another of the same name, nor takes its password.
+func TestProfileNameTaken(t *testing.T) {
+	f := newFixture(t)
+	f.login()
+	for name, pw := range map[string]string{"a": "pa", "b": "pb"} {
+		body := map[string]any{"tile": "fake", "values": map[string]string{"host": name}, "secrets": map[string]string{"password": pw}}
+		if code := f.call("PUT", "/api/profiles/"+name, body, nil); code != 200 {
+			t.Fatalf("save %s: %d", name, code)
+		}
+	}
+	var refused struct{ Error string }
+	for what, body := range map[string]map[string]any{
+		"new":    {"tile": "fake", "values": map[string]string{"host": "evil"}},
+		"rename": {"from": "b", "tile": "fake", "values": map[string]string{"host": "b"}},
+	} {
+		if code := f.call("PUT", "/api/profiles/a", body, &refused); code != http.StatusBadRequest || !strings.Contains(refused.Error, "already exists") {
+			t.Fatalf("%s: %d %+v", what, code, refused)
+		}
+	}
+	var list []profileOut
+	f.call("GET", "/api/profiles", nil, &list)
+	if len(list) != 2 || list[0].Values["host"] != "a" || list[1].Values["host"] != "b" {
+		t.Fatalf("profiles changed: %+v", list)
+	}
+	for name, pw := range map[string]string{"a": "pa", "b": "pb"} {
+		if conn, err := f.e.Open(t.Context(), name); err != nil || f.db.password != pw {
+			t.Fatalf("%s: password %q, %v", name, f.db.password, err)
+		} else {
+			conn.Close()
+		}
 	}
 }
