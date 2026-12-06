@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -117,7 +116,6 @@ func (s *Store) SaveSettings(v Settings) error {
 type Store struct {
 	dir string
 	db  *sql.DB
-	mu  sync.Mutex
 }
 
 var migrations = []string{
@@ -406,8 +404,6 @@ func auditHash(prev string, at int64, e AuditEntry) string {
 // AddAudit appends to a hash chain. The chain shows tampering; it cannot prevent it against
 // someone with file access, so forward to syslog when that matters.
 func (s *Store) AddAudit(e AuditEntry) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -466,8 +462,6 @@ func clearMarker(e AuditEntry, prev string) bool {
 // redact, and returns how many entries went. The new chain starts with an entry naming who
 // cleared it, how many entries went, and the hash of the last, so verify reports the gap.
 func (s *Store) ClearAudit(actor string) (int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
