@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/arunksoman/tessera/internal/meta"
+	"github.com/arunksoman/tessera/internal/redact"
 	"github.com/arunksoman/tessera/internal/secrets"
 	"github.com/arunksoman/tessera/internal/store"
 	"github.com/arunksoman/tessera/tile"
@@ -244,7 +245,7 @@ func (k *Console) runAll(ctx context.Context, stmts []string, classes []tile.Cla
 			err = nil
 		}
 		k.track(ctx, classes[i], err != nil)
-		if recErr := c.record(lang.Redact(stmt), classes[i], start, rows, affected, err); recErr != nil && err == nil {
+		if recErr := c.record(lang, stmt, classes[i], start, rows, affected, err); recErr != nil && err == nil {
 			err = fmt.Errorf("recording statement: %w", recErr)
 		}
 		if err != nil {
@@ -317,10 +318,11 @@ func execute(ctx context.Context, sess tile.Session, req tile.Request, sink Sink
 }
 
 // record keeps redacted text only, so history and audit never hold a password.
-func (c *Conn) record(redacted string, class tile.Classification, start time.Time, rows, affected int64, runErr error) error {
+func (c *Conn) record(lang tile.Language, stmt string, class tile.Classification, start time.Time, rows, affected int64, runErr error) error {
+	redacted := lang.Redact(stmt)
 	msg := ""
 	if runErr != nil {
-		msg = runErr.Error()
+		msg = storedError(stmt, redacted, runErr.Error())
 	}
 	var err error
 	if !c.profile.NoHistory {
@@ -335,3 +337,28 @@ func (c *Conn) record(redacted string, class tile.Classification, start time.Tim
 		Actor: c.e.actor, Profile: c.profile.Name, Statement: redacted, Rows: affected, Error: msg,
 	}))
 }
+
+// storedError is the error text kept in history and audit. Databases quote the statement in
+// errors, so when redaction hid part of it, or it did not parse and redaction may have missed
+// a secret, quoted text is cut from each line. The caller still gets the whole error.
+func storedError(stmt, redacted, msg string) string {
+	msg = redact.Text(msg)
+	if redacted == stmt && !strings.Contains(strings.ToLower(msg), "syntax") {
+		return msg
+	}
+	lines := strings.Split(msg, "\n")
+	for i, l := range lines {
+		first := strings.IndexAny(l, "'\"`")
+		if first < 0 {
+			continue
+		}
+		last := strings.LastIndexAny(l, "'\"`")
+		if last == first {
+			last = len(l) - 1 // an unclosed quote runs to the end of the line
+		}
+		lines[i] = l[:first] + quotedHidden + l[last+1:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+const quotedHidden = "[quoted text hidden]"

@@ -38,8 +38,8 @@ Usage:
   tess tui [NAME]
   tess serve [--addr HOST:PORT] [--tls-cert FILE --tls-key FILE] [--behind-proxy] [--allow-host NAME] [--file-dir DIR] [--no-browser]
   tess query -c NAME [-f table|csv|json] [--yes] [--raw] [--timeout 30s] [SQL]
-  tess history -c NAME [-n 20]
-  tess audit verify
+  tess history -c NAME [-n 20] | clear [-c NAME]
+  tess audit verify | clear [--yes]
   tess plugin install NAME [--from SOURCE] [--sha256 HEX] [--allow-unsigned] [--force [--allow-downgrade]] [--yes] [--serve]
   tess plugin list | remove NAME | verify [NAME] | serve [on|off]
   tess plugin trust PUBLISHER PUBLIC-KEY | untrust PUBLISHER | keys
@@ -496,10 +496,15 @@ func (a *App) history(args []string) error {
 	fs := a.flags("history")
 	name := fs.String("c", "", "profile name")
 	n := fs.Int("n", 20, "entries to show")
-	if _, err := parse(fs, args); err != nil {
+	pos, err := parse(fs, args)
+	if err != nil {
 		return err
 	}
-	if *name == "" {
+	clear := slices.Equal(pos, []string{"clear"})
+	if len(pos) > 0 && !clear {
+		return usageErr("history takes -c PROFILE, or clear [-c PROFILE]")
+	}
+	if *name == "" && !clear {
 		return usageErr("history needs -c PROFILE")
 	}
 	st, _, err := a.openStore()
@@ -507,6 +512,14 @@ func (a *App) history(args []string) error {
 		return err
 	}
 	defer st.Close()
+	if clear {
+		removed, err := st.ClearHistory(*name)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(a.Stdout, "%d history entries removed\n", removed)
+		return nil
+	}
 	entries, err := st.History(*name, *n)
 	if err != nil {
 		return err
@@ -546,18 +559,45 @@ func (a *App) tui(args []string) error {
 }
 
 func (a *App) audit(args []string) error {
-	if len(args) != 1 || args[0] != "verify" {
-		return usageErr("audit needs verify")
+	fs := a.flags("audit")
+	yes := fs.Bool("yes", false, "clear without asking")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || pos[0] != "verify" && pos[0] != "clear" {
+		return usageErr("audit needs verify or clear")
+	}
+	if pos[0] == "clear" && !*yes {
+		if !a.TTY {
+			return errors.New("refusing to clear the audit log without confirmation: run in a terminal or pass --yes")
+		}
+		if !a.ask("Delete every audit entry? verify will report that the log was cleared. [y/N] ") {
+			return engine.ErrDeclined
+		}
 	}
 	st, _, err := a.openStore()
 	if err != nil {
 		return err
 	}
 	defer st.Close()
+	if pos[0] == "clear" {
+		removed, err := st.ClearAudit(actor())
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(a.Stdout, "%d audit entries removed\n", removed)
+		return nil
+	}
 	n, err := st.VerifyAudit()
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(a.Stdout, "audit log intact: %d entries\n", n)
+	if cleared, err := st.AuditCleared(); err != nil {
+		return err
+	} else if cleared != "" {
+		fmt.Fprintf(a.Stdout, "the log was %s\n", cleared)
+	}
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/arunksoman/tessera/internal/redact"
 	"github.com/arunksoman/tessera/tile"
 )
 
@@ -690,20 +691,30 @@ func hasWhereAtDepth(toks []token, depth int) bool {
 
 const redacted = "'***'"
 
-// Redact hides string literals that follow password keywords, for history and audit.
+// Redact hides string literals that hold secrets, for history and audit: those in a password
+// position, every literal of a CREATE SECRET, and, in any statement, a literal that holds a
+// connection string with a password, such as the argument of dblink or ATTACH. Such a literal
+// is hidden whole, because a quote escaped inside it could hide where the password ends.
 func (d Dialect) Redact(stmt string) string {
 	toks := d.lex(stmt)
 	var b strings.Builder
-	last := 0
-	identified := false
+	last, first := 0, 0
+	var st secretState
 	for i, t := range toks {
-		if t.kind == tokSemi {
-			identified = false
+		switch {
+		case t.kind == tokSemi:
+			st, first = secretState{}, i+1
+		case t.kind != tokWord:
+		case t.upper == "IDENTIFIED":
+			st.identified = true
+		case strings.HasSuffix(t.upper, "PASSWORD"):
+			st.password = true
+		case t.upper == "FOR" && i > 0 && toks[i-1].upper == "PASSWORD":
+			st.passwordFor = true
+		case t.upper == "SECRET" && createsSecret(toks[first:i]):
+			st.createSecret = true
 		}
-		if t.kind == tokWord && t.upper == "IDENTIFIED" {
-			identified = true
-		}
-		if t.kind != tokString || !afterSecretKeyword(toks[:i], identified) {
+		if t.kind != tokString || !st.createSecret && !st.after(stmt, toks[:i]) && !redact.Has(stmt[t.start:t.end]) {
 			continue
 		}
 		b.WriteString(stmt[last:t.start])
@@ -714,21 +725,50 @@ func (d Dialect) Redact(stmt string) string {
 	return b.String()
 }
 
-// afterSecretKeyword reports whether the tokens before a string put it in a secret position:
-// PASSWORD 'x', PASSWORD = 'x', PASSWORD('x'), or BY 'x' after IDENTIFIED.
-func afterSecretKeyword(before []token, identified bool) bool {
+// secretState is what Redact has seen so far in one statement.
+type secretState struct {
+	identified   bool // IDENTIFIED BY 'x'
+	password     bool // a word ending in PASSWORD, so REPLACE 'old' gives the current one
+	passwordFor  bool // SET PASSWORD FOR user = 'x'
+	createSecret bool // DuckDB's CREATE SECRET, whose every literal may be a key
+}
+
+// after reports whether the tokens before a string put it in a secret position: PASSWORD 'x',
+// SOURCE_PASSWORD = 'x', PASSWORD('x'), BY 'x' after IDENTIFIED, REPLACE 'old', or = 'x' after
+// PASSWORD FOR.
+func (st secretState) after(stmt string, before []token) bool {
 	i := len(before) - 1
 	if i >= 0 && before[i].kind == tokOther {
+		if st.passwordFor && stmt[before[i].start:before[i].end] == "=" {
+			return true
+		}
 		i--
 	}
 	if i < 0 || before[i].kind != tokWord {
 		return false
 	}
-	switch before[i].upper {
-	case "PASSWORD":
+	w := before[i].upper
+	switch {
+	case strings.HasSuffix(w, "PASSWORD"):
 		return true
-	case "BY", "AS":
-		return identified
+	case w == "BY", w == "AS":
+		return st.identified
+	case w == "REPLACE":
+		return st.identified || st.password
 	}
 	return false
+}
+
+// createsSecret reports whether the words before SECRET start CREATE [OR REPLACE]
+// [PERSISTENT | TEMPORARY] SECRET.
+func createsSecret(before []token) bool {
+	if len(before) == 0 || before[0].upper != "CREATE" {
+		return false
+	}
+	for _, t := range before[1:] {
+		if t.kind != tokWord || !slices.Contains([]string{"OR", "REPLACE", "PERSISTENT", "TEMPORARY", "TEMP"}, t.upper) {
+			return false
+		}
+	}
+	return true
 }

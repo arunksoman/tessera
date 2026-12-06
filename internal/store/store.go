@@ -402,10 +402,82 @@ func (s *Store) VerifyAudit() (int, error) {
 			return n, err
 		}
 		n++
+		if n == 1 && clearMarker(e, prev) {
+			want = prev // a cleared log restarts the chain from the hash its marker names
+		}
 		if prev != want || hash != auditHash(prev, at, e) {
 			return n, fmt.Errorf("audit log broken at entry %d", n)
 		}
 		want = hash
 	}
 	return n, rows.Err()
+}
+
+// clearedPrefix starts the statement of the entry that ClearAudit leaves. Its profile is
+// empty, which no profile name can be.
+const clearedPrefix = "-- audit log cleared:"
+
+func clearMarker(e AuditEntry, prev string) bool {
+	return e.Profile == "" && strings.HasPrefix(e.Statement, clearedPrefix) && prev != "" && strings.HasSuffix(e.Statement, " "+prev)
+}
+
+// ClearAudit deletes the audit log, for example to remove text that older versions failed to
+// redact, and returns how many entries went. The new chain starts with an entry naming who
+// cleared it, how many entries went, and the hash of the last, so verify reports the gap.
+func (s *Store) ClearAudit(actor string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var prev string
+	if err := tx.QueryRow(`SELECT hash FROM audit ORDER BY id DESC LIMIT 1`).Scan(&prev); errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	} else if err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec(`DELETE FROM audit`)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	e := AuditEntry{Actor: actor, Rows: n,
+		Statement: fmt.Sprintf("%s %d entries removed, the last with hash %s", clearedPrefix, n, prev)}
+	at := time.Now().UnixMilli()
+	if _, err := tx.Exec(`INSERT INTO audit (at, actor, profile, statement, rows, error, prev, hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		at, e.Actor, e.Profile, e.Statement, e.Rows, e.Error, prev, auditHash(prev, at, e)); err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
+}
+
+// AuditCleared describes when and by whom the audit log was last cleared, or is empty.
+func (s *Store) AuditCleared() (string, error) {
+	var at, n int64
+	var e AuditEntry
+	var prev string
+	err := s.db.QueryRow(`SELECT at, actor, profile, statement, rows, prev FROM audit ORDER BY id LIMIT 1`).
+		Scan(&at, &e.Actor, &e.Profile, &e.Statement, &n, &prev)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !clearMarker(e, prev) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("cleared by %s at %s, %d entries removed", e.Actor, time.UnixMilli(at).Format(time.DateTime), n), nil
+}
+
+// ClearHistory deletes a profile's history, or all of it when profile is empty, and returns
+// how many entries went.
+func (s *Store) ClearHistory(profile string) (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM history WHERE ? = '' OR profile = ?`, profile, profile)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }

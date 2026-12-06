@@ -82,9 +82,11 @@ See [Safety](/guides/safety/) for what needs confirmation.
 tess history -c app          # the last 20 statements: time, status, duration, statement
 tess history -c app -n 100
 tess audit verify            # check the audit log's hash chain
+tess history clear -c app    # delete a connection's history
+tess audit clear             # delete the audit log; verify then reports the clearing
 ```
 
-History is redacted: passwords in statements such as `ALTER USER ... PASSWORD '...'` are removed before anything is stored.
+History is redacted: passwords in statements such as `ALTER USER ... PASSWORD '...'`, and connection strings with a password, are removed before anything is stored. See [History and audit](/guides/safety/#history-and-audit).
 
 ## Exit codes
 

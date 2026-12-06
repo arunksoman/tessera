@@ -66,13 +66,21 @@ Runs SQL given as an argument, or read from standard input when none is given. A
 
 ```
 tess history -c NAME [-n 20]
+tess history clear [-c NAME]
 ```
 
-Prints the newest statements for a profile: time, `ok` or `error`, duration in milliseconds, and the redacted statement.
+Prints the newest statements for a profile: time, `ok` or `error`, duration in milliseconds, and the redacted statement. `clear` deletes one profile's history, or all of it without `-c`.
 
-## tess audit verify
+## tess audit
 
-Checks the hash chain of the audit log and prints how many entries it holds, or fails if an entry was changed or removed.
+```
+tess audit verify
+tess audit clear [--yes]
+```
+
+`verify` checks the hash chain of the audit log and prints how many entries it holds, or fails if an entry was changed or removed. If the log was cleared, it also prints who cleared it, when, and how many entries went.
+
+`clear` deletes every audit entry and starts a new chain whose first entry records the clearing. It asks first; without a terminal it needs `--yes`.
 
 ## tess tui
 

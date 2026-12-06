@@ -11,7 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arunksoman/tessera/internal/engine"
 	"github.com/arunksoman/tessera/internal/lang/sqlish"
+	"github.com/arunksoman/tessera/internal/secrets"
+	"github.com/arunksoman/tessera/internal/store"
 	"github.com/arunksoman/tessera/tile"
 	"github.com/arunksoman/tessera/tile/tiletest"
 )
@@ -574,4 +577,49 @@ func TestReadOnly(t *testing.T) {
 	refuse("after an early close")
 	// Other sessions still write.
 	exec(t, w, `INSERT INTO ro VALUES (2)`)
+}
+
+// History and audit come from the engine, which redacts with this plugin's language, so a
+// password in an ATTACH connection string or a CREATE SECRET is never stored, nor is an error
+// that quotes it.
+func TestPasswordsStayOutOfHistory(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	vault, err := secrets.OpenVault(dir, make([]byte, secrets.KeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveProfile(store.Profile{Name: "duck", Tile: Tile{}.Manifest().ID, Values: map[string]string{"path": ":memory:"}}); err != nil {
+		t.Fatal(err)
+	}
+	e := engine.New(st, vault, "tester", Tile{})
+	c, err := e.Open(context.Background(), "duck")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, stmt := range []string{
+		`ATTACH 'host=127.0.0.1 port=1 password=hunter2' AS pg (TYPE postgres)`,
+		`ATTACH 'mysql:host=127.0.0.1 port=1 password=hunter2' AS m`,
+		`CREATE SECRET s (TYPE s3, KEY_ID 'k', SECRET 'hunter2')`,
+	} {
+		c.Run(context.Background(), stmt, engine.RunOptions{Confirm: func(engine.Prompt) bool { return true }},
+			func(int, tile.Frame) error { return nil })
+	}
+	h, err := st.History("duck", 10)
+	if err != nil || len(h) != 3 {
+		t.Fatalf("history = %+v, %v", h, err)
+	}
+	for _, entry := range h {
+		if strings.Contains(entry.Statement, "hunter2") || strings.Contains(entry.Error, "hunter2") {
+			t.Errorf("password stored: %+v", entry)
+		}
+	}
+	if n, err := st.VerifyAudit(); err != nil || n != 3 {
+		t.Fatalf("audit = %d, %v", n, err)
+	}
 }

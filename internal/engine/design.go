@@ -147,7 +147,7 @@ func (c *Conn) Load(ctx context.Context, ref tile.ObjectRef, fields []string, ne
 				err = fmt.Errorf("%w: a batch added %d records, want %d", ErrConflict, affected, st.ExpectRows)
 			}
 			// The text has placeholders, so no loaded value reaches history or audit.
-			if recErr := c.record(lang.Redact(st.Request.Text), classes[i], start, n, affected, err); recErr != nil && err == nil {
+			if recErr := c.record(lang, st.Request.Text, classes[i], start, n, affected, err); recErr != nil && err == nil {
 				err = fmt.Errorf("recording statement: %w", recErr)
 			}
 			if err != nil {
@@ -244,7 +244,7 @@ func (c *Conn) ExportStatement(ctx context.Context, stmt string, sink func(tile.
 	}
 	defer sess.Close()
 	rows, affected, err := execute(ctx, sess, tile.Request{Text: stmt}, func(_ int, f tile.Frame) error { return sink(f) }, 0, nil)
-	if recErr := c.record(lang.Redact(stmt), lang.Classify(stmt), start, rows, affected, err); recErr != nil && err == nil {
+	if recErr := c.record(lang, stmt, lang.Classify(stmt), start, rows, affected, err); recErr != nil && err == nil {
 		err = fmt.Errorf("recording statement: %w", recErr)
 	}
 	return err

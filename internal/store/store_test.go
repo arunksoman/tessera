@@ -178,3 +178,88 @@ func TestPluginSettingsRoundTrip(t *testing.T) {
 		t.Fatal("saving plugin settings lost a profile:", err)
 	}
 }
+
+func TestClearHistory(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, p := range []string{"a", "a", "b"} {
+		if err := s.AddHistory(HistoryEntry{Profile: p, Statement: "SELECT 1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := s.ClearHistory("a"); err != nil || n != 2 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	if h, _ := s.History("b", 10); len(h) != 1 {
+		t.Fatalf("another profile's history went: %+v", h)
+	}
+	if n, err := s.ClearHistory(""); err != nil || n != 1 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+}
+
+// Clearing the audit log starts a new chain whose first entry says so, so verify reports the
+// gap instead of passing silently or failing with no reason.
+func TestClearAuditRestartsTheChain(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if cleared, err := s.AuditCleared(); err != nil || cleared != "" {
+		t.Fatalf("cleared=%q err=%v", cleared, err)
+	}
+	for _, text := range []string{"ALTER ROLE a PASSWORD 'old'", "b"} {
+		if err := s.AddAudit(AuditEntry{Actor: "me", Profile: "dev", Statement: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := s.ClearAudit("admin"); err != nil || n != 2 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	if err := s.AddAudit(AuditEntry{Actor: "me", Profile: "dev", Statement: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.VerifyAudit(); err != nil || n != 2 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	cleared, err := s.AuditCleared()
+	if err != nil || !strings.Contains(cleared, "admin") || !strings.Contains(cleared, "2 entries removed") {
+		t.Fatalf("cleared=%q err=%v", cleared, err)
+	}
+	var left int
+	s.db.QueryRow(`SELECT count(*) FROM audit WHERE statement LIKE '%old%'`).Scan(&left)
+	if left != 0 {
+		t.Fatal("cleared entries remain")
+	}
+	// The marker is checked like any entry, and only a first entry may start a chain.
+	if _, err := s.db.Exec(`UPDATE audit SET actor = 'someone' WHERE profile = ''`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.VerifyAudit(); err == nil {
+		t.Fatal("an edited marker must break the chain")
+	}
+}
+
+func TestAuditMarkerOnlyStartsAChain(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, e := range []AuditEntry{{Statement: "a"}, {Statement: clearedPrefix + " fake"}, {Statement: "c"}} {
+		if err := s.AddAudit(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Deleting the first entry leaves a marker-like entry first, whose prev does not start a chain.
+	if _, err := s.db.Exec(`DELETE FROM audit WHERE statement = 'a'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.VerifyAudit(); err == nil {
+		t.Fatal("a deleted first entry must break the chain")
+	}
+}
