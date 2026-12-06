@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/arunksoman/tessera/tile"
@@ -91,7 +92,29 @@ const (
 // Load adds records read from next until it returns io.EOF, in batches on one session. Every
 // batch passes the gate. Where the tile's plan is atomic, all records go in one transaction,
 // so a failure adds none. It returns how many records were added.
+//
+// Once a batch reaches the server, the import is one history and audit entry, with the number
+// of records added and any error, rather than one per batch, which would push the user's own
+// statements out of history.
 func (c *Conn) Load(ctx context.Context, ref tile.ObjectRef, fields []string, next func() ([]tile.Value, error), opt RunOptions) (int64, error) {
+	start := time.Now()
+	ran := false
+	n, err := c.load(ctx, ref, fields, next, opt, &ran)
+	if !ran {
+		return n, err
+	}
+	names := make([]string, len(ref.Path))
+	for i, s := range ref.Path {
+		names[i] = s.Name
+	}
+	text := fmt.Sprintf("-- import into %s (%s): %d records added", strings.Join(names, "."), strings.Join(fields, ", "), n)
+	if recErr := c.record(c.conn.Language(), text, tile.Classification{}, start, 0, n, err); recErr != nil {
+		err = errors.Join(err, fmt.Errorf("the import ended, but recording it failed: %w", recErr))
+	}
+	return n, err
+}
+
+func (c *Conn) load(ctx context.Context, ref tile.ObjectRef, fields []string, next func() ([]tile.Value, error), opt RunOptions, ran *bool) (int64, error) {
 	l, ok := c.conn.(tile.Loader)
 	if !ok {
 		return 0, ErrUnsupported
@@ -140,15 +163,11 @@ func (c *Conn) Load(ctx context.Context, ref tile.ObjectRef, fields []string, ne
 				return err
 			}
 		}
-		for i, st := range p.Steps {
-			start := time.Now()
-			n, affected, err := execute(ctx, sess, st.Request, func(int, tile.Frame) error { return nil }, 0, nil)
+		for _, st := range p.Steps {
+			*ran = true
+			_, affected, err := execute(ctx, sess, st.Request, func(int, tile.Frame) error { return nil }, 0, nil)
 			if err == nil && st.ExpectRows >= 0 && affected != st.ExpectRows {
 				err = fmt.Errorf("%w: a batch added %d records, want %d", ErrConflict, affected, st.ExpectRows)
-			}
-			// The text has placeholders, so no loaded value reaches history or audit.
-			if recErr := c.record(lang, st.Request.Text, classes[i], start, n, affected, err); recErr != nil && err == nil {
-				err = fmt.Errorf("recording statement: %w", recErr)
 			}
 			if err != nil {
 				// A server may keep the records of a refused batch before the bad one, as

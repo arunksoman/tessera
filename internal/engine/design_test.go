@@ -2,8 +2,11 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"io"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -151,7 +154,7 @@ func TestLoadBatchesInOneTransaction(t *testing.T) {
 	if fx.f.readOnly[len(fx.f.readOnly)-1] {
 		t.Fatal("loaded on a read-only session")
 	}
-	if n, err := fx.s.VerifyAudit(); err != nil || n != 3 {
+	if n, err := fx.s.VerifyAudit(); err != nil || n != 1 {
 		t.Fatalf("audit = %d, %v", n, err)
 	}
 }
@@ -278,5 +281,83 @@ func TestExportStreamsOneReadOnlyRequest(t *testing.T) {
 	}
 	if len(fx.f.executed) != 1 || !fx.f.readOnly[len(fx.f.readOnly)-1] {
 		t.Fatalf("executed %q read-only %v", fx.f.executed, fx.f.readOnly)
+	}
+}
+
+// An import is one history and audit entry, however many batches it took, with the number of
+// records added and any error. A failure part way through a plan that cannot roll back is
+// audited with the records that stayed.
+func TestLoadIsRecordedOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		perItem  bool
+		records  int
+		failOn   string
+		rows     int64
+		errText  string
+		noRecord bool
+	}{
+		{name: "success", records: 1201, rows: 1201},
+		{name: "atomic failure", records: 1201, failOn: "VALUES 201", rows: 0, errText: "nothing was added"},
+		{name: "partial failure", perItem: true, records: 1201, failOn: "VALUES 201", rows: 1000, errText: "the 1000 records before the failing batch"},
+		{name: "gate refusal runs nothing", records: 3, failOn: "", noRecord: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := store.Profile{}
+			if tc.noRecord {
+				p.ReadOnly = true
+			}
+			fx := setup(t, p)
+			fx.f.perItem, fx.f.failOn = tc.perItem, tc.failOn
+			fx.conn.Load(context.Background(), fakeRef, []string{"n"}, records(tc.records), RunOptions{})
+			h, err := fx.s.History("dev", 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			audited, err := fx.s.VerifyAudit()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.noRecord {
+				if len(h) != 0 || audited != 0 {
+					t.Fatalf("history %+v, audit %d", h, audited)
+				}
+				return
+			}
+			if len(h) != 1 || audited != 1 {
+				t.Fatalf("history %+v, audit %d", h, audited)
+			}
+			e := h[0]
+			if e.Rows != tc.rows || !strings.Contains(e.Statement, "import into s.t (n)") ||
+				!strings.Contains(e.Statement, fmt.Sprintf("%d records added", tc.rows)) || strings.Contains(e.Statement, "VALUES") {
+				t.Fatalf("entry %+v", e)
+			}
+			if (tc.errText == "") != (e.Error == "") || !strings.Contains(e.Error, tc.errText) {
+				t.Fatalf("error %q, want %q", e.Error, tc.errText)
+			}
+			db, err := sql.Open("sqlite", filepath.Join(fx.s.Dir(), "state.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var rows int64
+			if err := db.QueryRow(`SELECT rows FROM audit`).Scan(&rows); err != nil || rows != tc.rows {
+				t.Fatalf("audited %d rows, want %d", rows, tc.rows)
+			}
+		})
+	}
+}
+
+// With history off, the import is still audited.
+func TestLoadIsAuditedWithoutHistory(t *testing.T) {
+	fx := setup(t, store.Profile{NoHistory: true})
+	if _, err := fx.conn.Load(context.Background(), fakeRef, []string{"n"}, records(3), RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := fx.s.History("dev", 10); len(h) != 0 {
+		t.Fatalf("history %+v", h)
+	}
+	if n, err := fx.s.VerifyAudit(); err != nil || n != 1 {
+		t.Fatalf("audit = %d, %v", n, err)
 	}
 }
