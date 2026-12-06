@@ -89,3 +89,15 @@ export function relativeTime(at: number, now = Date.now()): string {
 	}
 	return 'just now';
 }
+
+/**
+ * The settings that say which server a profile reaches, as endpointKeys in
+ * internal/engine/engine.go. A saved password is kept only while none of them changes.
+ */
+const serverKeys = ['host', 'port', 'socket', 'sslmode', 'tlsmode'];
+
+/** Whether an edit sends the profile to another server, so its saved secrets must be typed again. */
+export function serverChanged(editing: Profile | undefined, tile: string, values: Record<string, string>): boolean {
+	if (!editing) return false;
+	return editing.tile !== tile || serverKeys.some((k) => (values[k] ?? '').trim() !== (editing.values[k] ?? ''));
+}

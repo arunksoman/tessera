@@ -67,7 +67,7 @@ func TestFilesOnlyOnLoopback(t *testing.T) {
 func TestFileDir(t *testing.T) {
 	dir, outside := t.TempDir(), filepath.Join(t.TempDir(), "x.pem")
 	save := func(f *fixture, ca string) int {
-		return f.call("PUT", "/api/profiles/x", map[string]any{"tile": "fake", "values": map[string]string{"host": "h", "ca": ca}}, nil)
+		return f.call("PUT", "/api/profiles/"+filepath.Base(ca), map[string]any{"tile": "fake", "values": map[string]string{"host": "h", "ca": ca}}, nil)
 	}
 	off := Config{Addr: "0.0.0.0:0", BehindProxy: true, AllowedHosts: []string{"127.0.0.1"}}
 	for _, c := range []struct {

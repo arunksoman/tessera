@@ -35,7 +35,12 @@ type fakeTile struct {
 	perItem         bool // plans are AtomicPerItem, as on a table that cannot roll back
 }
 
-func (f *fakeTile) Manifest() tile.Manifest { return tile.Manifest{ID: "fake", Name: "Fake"} }
+func (f *fakeTile) Manifest() tile.Manifest {
+	return tile.Manifest{ID: "fake", Name: "Fake", ConnForm: tile.Form{Fields: []tile.FormField{
+		{Name: "host", Label: "Host"}, {Name: "port", Label: "Port", Default: "5432"}, {Name: "sslmode", Label: "TLS"}, {Name: "database", Label: "Database"},
+		{Name: "password", Label: "Password", Type: "secret"}, {Name: "token", Label: "Token", Type: "secret"},
+	}}}
+}
 
 func (f *fakeTile) Open(ctx context.Context, _ tile.ConnConfig, env tile.Env) (tile.Conn, error) {
 	pw, err := env.Secret(ctx, "password")
@@ -151,7 +156,7 @@ func setup(t testing.TB, p store.Profile) fixture {
 	if p.Name == "" {
 		p.Name = "dev"
 	}
-	if err := st.SaveProfile(p); err != nil {
+	if err := st.SaveProfile(p, store.SaveOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := vault.Set(SecretName(p.Name, "password"), []byte("hunter2")); err != nil {
@@ -347,7 +352,7 @@ func TestUnknownProfileAndTile(t *testing.T) {
 	if _, err := fx.e.Open(context.Background(), "nope"); err == nil {
 		t.Fatal("want an error for an unknown profile")
 	}
-	if err := fx.s.SaveProfile(store.Profile{Name: "x", Tile: "mystery"}); err != nil {
+	if err := fx.s.SaveProfile(store.Profile{Name: "x", Tile: "mystery"}, store.SaveOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := fx.e.Open(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "mystery") {
@@ -387,5 +392,106 @@ func TestSecretPresenceAndDelete(t *testing.T) {
 	}
 	if ok, err := fx.e.HasSecret("dev", "password"); err != nil || ok {
 		t.Fatalf("after delete: %v %v", ok, err)
+	}
+}
+
+func secretOf(t *testing.T, e *Engine, profile, name string) string {
+	t.Helper()
+	v, err := e.vault.Get(SecretName(profile, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(v)
+}
+
+// A blank secret keeps the saved one only while the profile reaches the same server.
+func TestSaveProfileSecrets(t *testing.T) {
+	fx := setup(t, store.Profile{Values: map[string]string{"host": "a", "database": "d"}}) // dev, password hunter2
+	e := fx.e
+	edit := func(values map[string]string, secrets map[string][]byte) error {
+		return e.SaveProfile(store.Profile{Name: "dev", Tile: "fake", Values: values}, store.SaveOptions{From: "dev"}, secrets)
+	}
+	// Another database on the same server keeps the password, and so does a form that fills
+	// in the default port.
+	if err := edit(map[string]string{"host": "a", "database": "other"}, nil); err != nil || secretOf(t, e, "dev", "password") != "hunter2" {
+		t.Fatalf("%v", err)
+	}
+	if err := edit(map[string]string{"host": "a", "port": "5432"}, nil); err != nil || secretOf(t, e, "dev", "password") != "hunter2" {
+		t.Fatalf("default port: %v", err)
+	}
+	// A new host needs the password again, and nothing is saved until it is given.
+	for _, values := range []map[string]string{{"host": "b"}, {"host": "a", "sslmode": "disable"}, {"host": "a", "port": "1"}, {"host": "a", "socket": "/s"}} {
+		err := edit(values, nil)
+		if !errors.Is(err, ErrSecretNeeded) || !strings.Contains(err.Error(), "Password") {
+			t.Fatalf("%v: %v", values, err)
+		}
+		if p, _ := fx.s.Profile("dev"); p.Values["host"] != "a" || p.Values["sslmode"] != "" {
+			t.Fatalf("saved %+v", p)
+		}
+	}
+	if err := edit(map[string]string{"host": "b"}, map[string][]byte{"password": []byte("new")}); err != nil || secretOf(t, e, "dev", "password") != "new" {
+		t.Fatalf("%v", err)
+	}
+	// A secret that was never saved needs nothing.
+	if secretOf(t, e, "dev", "token") != "" {
+		t.Fatal("token set")
+	}
+}
+
+func TestSaveProfileRenameAndReplace(t *testing.T) {
+	fx := setup(t, store.Profile{Values: map[string]string{"host": "a"}}) // dev, password hunter2
+	e := fx.e
+	if err := e.SaveProfile(store.Profile{Name: "prod", Tile: "fake", Values: map[string]string{"host": "p"}}, store.SaveOptions{},
+		map[string][]byte{"password": []byte("prodpw"), "token": []byte("prodtok")}); err != nil {
+		t.Fatal(err)
+	}
+	// New or renamed onto a taken name is refused, and nothing changes.
+	if err := e.SaveProfile(store.Profile{Name: "prod", Tile: "fake"}, store.SaveOptions{}, nil); !errors.Is(err, store.ErrProfileExists) {
+		t.Fatalf("new: %v", err)
+	}
+	if err := e.SaveProfile(store.Profile{Name: "prod", Tile: "fake", Values: map[string]string{"host": "a"}}, store.SaveOptions{From: "dev"}, nil); !errors.Is(err, store.ErrProfileExists) {
+		t.Fatalf("rename: %v", err)
+	}
+	if secretOf(t, e, "dev", "password") != "hunter2" || secretOf(t, e, "prod", "password") != "prodpw" {
+		t.Fatal("a refused save changed secrets")
+	}
+	// Renaming to a free name moves the secrets.
+	if err := e.SaveProfile(store.Profile{Name: "dev2", Tile: "fake", Values: map[string]string{"host": "a"}}, store.SaveOptions{From: "dev"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if secretOf(t, e, "dev2", "password") != "hunter2" || secretOf(t, e, "dev", "password") != "" {
+		t.Fatal("secret not moved")
+	}
+	// Renaming over another profile on purpose leaves none of that profile's secrets behind,
+	// even one the renamed profile does not have.
+	if err := e.SaveProfile(store.Profile{Name: "prod", Tile: "fake", Values: map[string]string{"host": "a"}}, store.SaveOptions{From: "dev2", Replace: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if secretOf(t, e, "prod", "password") != "hunter2" || secretOf(t, e, "prod", "token") != "" || secretOf(t, e, "dev2", "password") != "" {
+		t.Fatal("replaced profile's secrets kept")
+	}
+	// Replacing with a new profile keeps no old secret either.
+	if err := e.SaveProfile(store.Profile{Name: "prod", Tile: "fake", Values: map[string]string{"host": "x"}}, store.SaveOptions{Replace: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if secretOf(t, e, "prod", "password") != "" {
+		t.Fatal("old password kept by a replacing profile")
+	}
+}
+
+// Deleting a profile removes every secret it has, whatever its tile declares.
+func TestDeleteProfileRemovesEverySecret(t *testing.T) {
+	fx := setup(t, store.Profile{})
+	if err := fx.e.SetSecret("dev", "from_an_unloaded_plugin", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.e.DeleteProfile("dev"); err != nil {
+		t.Fatal(err)
+	}
+	if secretOf(t, fx.e, "dev", "password") != "" || secretOf(t, fx.e, "dev", "from_an_unloaded_plugin") != "" {
+		t.Fatal("secret kept")
+	}
+	if _, err := fx.s.Profile("dev"); err == nil {
+		t.Fatal("profile kept")
 	}
 }

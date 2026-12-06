@@ -42,7 +42,7 @@ func openServer(t *testing.T, s server) (*engine.Engine, *store.Store) {
 	p := store.Profile{Name: "dev", Tile: s.tile, Values: map[string]string{
 		"host": "127.0.0.1", "port": s.port, "user": "tessera", "database": "tessera_test", s.tlsKey: s.tlsMode,
 	}}
-	if err := st.SaveProfile(p); err != nil {
+	if err := st.SaveProfile(p, store.SaveOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := vault.Set(engine.SecretName("dev", "password"), []byte("tessera_dev")); err != nil {

@@ -72,7 +72,7 @@ Edits stay pending until you press `Ctrl+S`, which previews the exact SQL. Confi
 | `Alt+]`, `Alt+[` | Next, previous tab |
 | `Alt+C` | Switch connection, or create one |
 
-Each tab has its own session, so a transaction open in one tab does not affect another. The connection form is built from the database's own form, the same one the web app shows, and saves the password in the encrypted vault.
+Each tab has its own session, so a transaction open in one tab does not affect another. The connection form is built from the database's own form, the same one the web app shows, and saves the password in the encrypted vault. Saving a new connection, or renaming one, under a name another connection has is refused, and the form stays open with the reason. Editing works as in the web app: a password left blank is kept only while the host, port, socket, TLS mode, and database type stay the same.
 
 ## Command palette and help
 

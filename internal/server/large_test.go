@@ -40,7 +40,7 @@ func tileFixture(t *testing.T, tl tile.Tile, p store.Profile, password, script s
 			t.Fatal(err)
 		}
 	}
-	if err := st.SaveProfile(p); err != nil {
+	if err := st.SaveProfile(p, store.SaveOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	e := engine.New(st, vault, "tester", tl)

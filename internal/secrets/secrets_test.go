@@ -201,3 +201,23 @@ func TestMasterKeyExplainsNoKeychain(t *testing.T) {
 		t.Fatalf("the error must name the fallbacks: %v", err)
 	}
 }
+
+func TestVaultDeletePrefix(t *testing.T) {
+	v, err := OpenVault(t.TempDir(), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"dev/password", "dev/token", "dev2/password", "prod/password"} {
+		if err := v.Set(name, []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := v.DeletePrefix("dev/"); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"dev/password": false, "dev/token": false, "dev2/password": true, "prod/password": true} {
+		if got, err := v.Get(name); err != nil || (got != nil) != want {
+			t.Errorf("%s: %q, %v", name, got, err)
+		}
+	}
+}

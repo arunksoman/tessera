@@ -593,7 +593,7 @@ func TestPasswordsStayOutOfHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SaveProfile(store.Profile{Name: "duck", Tile: Tile{}.Manifest().ID, Values: map[string]string{"path": ":memory:"}}); err != nil {
+	if err := st.SaveProfile(store.Profile{Name: "duck", Tile: Tile{}.Manifest().ID, Values: map[string]string{"path": ":memory:"}}, store.SaveOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	e := engine.New(st, vault, "tester", Tile{})

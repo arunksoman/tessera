@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/arunksoman/tessera/internal/redact"
 	"github.com/arunksoman/tessera/internal/statefile"
@@ -248,6 +249,18 @@ func (v *Vault) Set(name string, value []byte) error {
 func (v *Vault) Delete(name string) error {
 	return v.locked(func(m map[string]string) error {
 		delete(m, name)
+		return v.save(m)
+	})
+}
+
+// DeletePrefix removes every secret whose name starts with prefix, such as all of a profile's.
+func (v *Vault) DeletePrefix(prefix string) error {
+	return v.locked(func(m map[string]string) error {
+		for name := range m {
+			if strings.HasPrefix(name, prefix) {
+				delete(m, name)
+			}
+		}
 		return v.save(m)
 	})
 }

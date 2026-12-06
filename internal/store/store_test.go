@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,7 +16,7 @@ func TestProfilesRoundTrip(t *testing.T) {
 	}
 	defer s.Close()
 	p := Profile{Name: "dev", Tile: "postgres", Env: "production", Color: "green", ReadOnly: true, Values: map[string]string{"host": "h", "port": "5432"}}
-	if err := s.SaveProfile(p); err != nil {
+	if err := s.SaveProfile(p, SaveOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	s2, err := Open(dir)
@@ -45,7 +46,7 @@ func TestProfileRefusesSecretsInConfig(t *testing.T) {
 	}
 	defer s.Close()
 	for _, key := range []string{"password", "Password", "sslpassword", "db_passwd", "secret", "token"} {
-		err := s.SaveProfile(Profile{Name: "x", Tile: "postgres", Values: map[string]string{key: "hunter2"}})
+		err := s.SaveProfile(Profile{Name: "x", Tile: "postgres", Values: map[string]string{key: "hunter2"}}, SaveOptions{})
 		if err == nil {
 			t.Errorf("%s accepted into the plaintext config", key)
 		}
@@ -59,7 +60,7 @@ func TestProfileNameValidated(t *testing.T) {
 	}
 	defer s.Close()
 	for _, name := range []string{"", "a/b", "..", "a b", `a\b`} {
-		if err := s.SaveProfile(Profile{Name: name, Tile: "postgres"}); err == nil {
+		if err := s.SaveProfile(Profile{Name: name, Tile: "postgres"}, SaveOptions{}); err == nil {
 			t.Errorf("name %q accepted", name)
 		}
 	}
@@ -156,7 +157,7 @@ func TestPluginSettingsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if err := s.SaveProfile(Profile{Name: "dev", Tile: "postgres"}); err != nil {
+	if err := s.SaveProfile(Profile{Name: "dev", Tile: "postgres"}, SaveOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	want := PluginSettings{
@@ -176,6 +177,52 @@ func TestPluginSettingsRoundTrip(t *testing.T) {
 	}
 	if _, err := s.Profile("dev"); err != nil {
 		t.Fatal("saving plugin settings lost a profile:", err)
+	}
+}
+
+func TestSaveProfileRefusesATakenName(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, p := range []Profile{{Name: "a", Tile: "postgres"}, {Name: "b", Tile: "mysql"}} {
+		if err := s.SaveProfile(p, SaveOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tile := func(name string) string {
+		p, err := s.Profile(name)
+		if err != nil {
+			return ""
+		}
+		return p.Tile
+	}
+	// A new profile, or a rename, onto a taken name is refused, and nothing changes.
+	if err := s.SaveProfile(Profile{Name: "a", Tile: "sqlite"}, SaveOptions{}); !errors.Is(err, ErrProfileExists) {
+		t.Fatalf("new: %v", err)
+	}
+	if err := s.SaveProfile(Profile{Name: "a", Tile: "sqlite"}, SaveOptions{From: "b"}); !errors.Is(err, ErrProfileExists) {
+		t.Fatalf("rename: %v", err)
+	}
+	if tile("a") != "postgres" || tile("b") != "mysql" {
+		t.Fatalf("a=%s b=%s", tile("a"), tile("b"))
+	}
+	// Editing in place, renaming to a free name, and an explicit replace all work.
+	if err := s.SaveProfile(Profile{Name: "a", Tile: "sqlite"}, SaveOptions{From: "a"}); err != nil || tile("a") != "sqlite" {
+		t.Fatalf("edit: %v", err)
+	}
+	if err := s.SaveProfile(Profile{Name: "c", Tile: "mysql"}, SaveOptions{From: "b"}); err != nil || tile("b") != "" || tile("c") != "mysql" {
+		t.Fatalf("rename: %v", err)
+	}
+	if err := s.SaveProfile(Profile{Name: "a", Tile: "duckdb"}, SaveOptions{From: "c", Replace: true}); err != nil || tile("a") != "duckdb" || tile("c") != "" {
+		t.Fatalf("rename replacing: %v", err)
+	}
+	if err := s.SaveProfile(Profile{Name: "a", Tile: "postgres"}, SaveOptions{Replace: true}); err != nil || tile("a") != "postgres" {
+		t.Fatalf("replace: %v", err)
+	}
+	if err := s.SaveProfile(Profile{Name: "d", Tile: "postgres"}, SaveOptions{From: "gone"}); err == nil {
+		t.Fatal("editing a missing profile was accepted")
 	}
 }
 

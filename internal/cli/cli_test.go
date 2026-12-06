@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/arunksoman/tessera/internal/engine"
+	"github.com/arunksoman/tessera/internal/secrets"
 	"github.com/arunksoman/tessera/internal/store"
 	"github.com/arunksoman/tessera/internal/tiles/mysql"
 	"github.com/arunksoman/tessera/internal/tiles/postgres"
@@ -172,6 +173,77 @@ func TestProfileAddWarnsOnWeakTLSAndKeepsNoHistory(t *testing.T) {
 	if r.code != 0 || strings.Contains(r.err, "warning") {
 		t.Fatalf("%+v", r)
 	}
+}
+
+// profile add never replaces a profile by accident, and replacing drops the old password, so
+// it cannot be sent to the new host.
+func TestProfileAddOnATakenName(t *testing.T) {
+	dir := env(t)
+	add := func(stdin string, extra ...string) result {
+		args := append([]string{"profile", "add", "dev", "--tile", "postgres", "--tls", "disable"}, extra...)
+		return tess(stdin, args...)
+	}
+	if r := add("hunter2\n", "--host", "old", "--password-stdin"); r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	if r := add("", "--host", "evil"); r.code != exitError || !strings.Contains(r.err, "already exists") || !strings.Contains(r.err, "--replace") {
+		t.Fatalf("%+v", r)
+	}
+	if r := tess("", "profile", "list"); !strings.Contains(r.stdout, "old") || strings.Contains(r.stdout, "evil") {
+		t.Fatalf("profile changed: %+v", r)
+	}
+	if r := add("", "--host", "new", "--replace"); r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	st, vault := openState(t, dir)
+	if pw, err := vault.Get(engine.SecretName("dev", "password")); err != nil || pw != nil {
+		t.Fatalf("the replaced profile's password was kept: %q, %v", pw, err)
+	}
+	if p, _ := st.Profile("dev"); p.Values["host"] != "new" {
+		t.Fatalf("%+v", p)
+	}
+	st.Close()
+}
+
+// profile rm removes every secret of the profile, not only the password, even when the tile
+// that declared them is not loaded.
+func TestProfileRemoveDropsEverySecret(t *testing.T) {
+	dir := env(t)
+	if r := tess("hunter2\n", "profile", "add", "dev", "--tile", "postgres", "--host", "h", "--tls", "disable", "--password-stdin"); r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	st, vault := openState(t, dir)
+	if err := vault.Set(engine.SecretName("dev", "plugin_token"), []byte("tok")); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	if r := tess("", "profile", "rm", "dev"); r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	st, vault = openState(t, dir)
+	defer st.Close()
+	for _, name := range []string{"password", "plugin_token"} {
+		if v, err := vault.Get(engine.SecretName("dev", name)); err != nil || v != nil {
+			t.Fatalf("%s kept: %q, %v", name, v, err)
+		}
+	}
+}
+
+func openState(t *testing.T, dir string) (*store.Store, *secrets.Vault) {
+	t.Helper()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := secrets.MasterKey(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := secrets.OpenVault(dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st, vault
 }
 
 func TestClearHistoryAndAudit(t *testing.T) {

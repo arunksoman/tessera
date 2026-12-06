@@ -19,6 +19,14 @@ tess finds the master key in this order:
 
 The keychain is the default, and the strongest option on a desktop: a copy of your config directory alone cannot decrypt anything.
 
+### When a password must be entered again
+
+A stored password belongs to one profile and one server:
+
+- Editing a profile in the web app or TUI keeps the saved password when you leave the field blank, but not when the database type, host, port, socket, or TLS mode changes. Then saving is refused until you enter the password again, so it is never sent to a server it was not given for.
+- A new or renamed profile cannot take the name of another profile in the web app or TUI. With `tess profile add --replace`, the replaced profile's stored passwords are dropped.
+- Deleting a profile, in any front end, deletes every secret stored for it.
+
 ## Hosts without a keychain
 
 Servers, containers, and Linux machines without D-Bus have no keychain, and tess says so:
