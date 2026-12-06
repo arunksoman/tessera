@@ -375,7 +375,7 @@ func (c *Conn) Apply(ctx context.Context, p *Pending, opt RunOptions) error {
 				ErrConflict, i+1, affected, st.ExpectRows)
 		}
 		// Plan text has placeholders, so no bound value reaches history or audit.
-		if recErr := c.record(lang.Redact(st.Request.Text), classes[i], start, rows, affected, err); recErr != nil && err == nil {
+		if recErr := c.record(lang, st.Request.Text, classes[i], start, rows, affected, err); recErr != nil && err == nil {
 			err = fmt.Errorf("recording statement: %w", recErr)
 		}
 		if classes[i].Schema && c.meta != nil {

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/arunksoman/tessera/internal/engine"
+	"github.com/arunksoman/tessera/internal/store"
 	"github.com/arunksoman/tessera/internal/tiles/mysql"
 	"github.com/arunksoman/tessera/internal/tiles/postgres"
 	"github.com/arunksoman/tessera/tile"
@@ -169,6 +170,47 @@ func TestProfileAddWarnsOnWeakTLSAndKeepsNoHistory(t *testing.T) {
 	}
 	r = tess("", "profile", "add", "strong", "--tile", "postgres", "--host", "h")
 	if r.code != 0 || strings.Contains(r.err, "warning") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestClearHistoryAndAudit(t *testing.T) {
+	dir := env(t)
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"a", "b"} {
+		st.AddHistory(store.HistoryEntry{Profile: p, Statement: "CREATE ROLE x PASSWORD 'old'"})
+		st.AddAudit(store.AuditEntry{Actor: "me", Profile: p, Statement: "CREATE ROLE x PASSWORD 'old'"})
+	}
+	st.Close()
+
+	if r := tess("", "history", "clear", "-c", "a"); r.code != 0 || !strings.Contains(r.stdout, "1 history entries removed") {
+		t.Fatalf("%+v", r)
+	}
+	if r := tess("", "history", "-c", "b"); r.code != 0 || !strings.Contains(r.stdout, "PASSWORD") {
+		t.Fatalf("another profile's history went: %+v", r)
+	}
+	if r := tess("", "history", "clear"); r.code != 0 || !strings.Contains(r.stdout, "1 history entries removed") {
+		t.Fatalf("%+v", r)
+	}
+	// Without a terminal, clearing the audit log needs --yes.
+	if r := tess("", "audit", "clear"); r.code != exitError || !strings.Contains(r.err, "--yes") {
+		t.Fatalf("%+v", r)
+	}
+	if r := tess("", "audit", "verify"); r.code != 0 || r.stdout != "audit log intact: 2 entries\n" {
+		t.Fatalf("%+v", r)
+	}
+	if r := tess("", "audit", "clear", "--yes"); r.code != 0 || !strings.Contains(r.stdout, "2 audit entries removed") {
+		t.Fatalf("%+v", r)
+	}
+	r := tess("", "audit", "verify")
+	if r.code != 0 || !strings.Contains(r.stdout, "audit log intact: 1 entries") || !strings.Contains(r.stdout, "cleared by") ||
+		!strings.Contains(r.stdout, "2 entries removed") {
+		t.Fatalf("%+v", r)
+	}
+	if r := tess("", "audit", "nope"); r.code != exitUsage {
 		t.Fatalf("%+v", r)
 	}
 }

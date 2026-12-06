@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arunksoman/tessera/internal/redact"
 	"github.com/arunksoman/tessera/tile"
 )
 
@@ -199,6 +200,30 @@ func TestRedact(t *testing.T) {
 		{"order by string is untouched", Postgres, "SELECT 'x' FROM t ORDER BY 'y'", "SELECT 'x' FROM t ORDER BY 'y'"},
 		{"column named password untouched", Postgres, "SELECT password FROM t WHERE a = 'keep'", "SELECT password FROM t WHERE a = 'keep'"},
 		{"ordinary statement unchanged", Postgres, "SELECT 'hunter2'", "SELECT 'hunter2'"},
+		{"mysql set password for", MySQL, "SET PASSWORD FOR 'a'@'%' = 'hunter2'", "SET PASSWORD FOR 'a'@'%' = '***'"},
+		{"mysql set password for plain user", MySQL, "SET PASSWORD FOR a = 'hunter2'", "SET PASSWORD FOR a = '***'"},
+		{"mysql replace old password", MySQL, "ALTER USER a IDENTIFIED BY 'new1' REPLACE 'old1'", "ALTER USER a IDENTIFIED BY '***' REPLACE '***'"},
+		{"mysql current password", MySQL, "SET PASSWORD = 'new1' REPLACE 'old1'", "SET PASSWORD = '***' REPLACE '***'"},
+		{"mysql replace statement untouched", MySQL, "REPLACE INTO t VALUES ('keep')", "REPLACE INTO t VALUES ('keep')"},
+		{"mysql replication source", MySQL, "CHANGE REPLICATION SOURCE TO SOURCE_HOST='h', SOURCE_PASSWORD='hunter2'", "CHANGE REPLICATION SOURCE TO SOURCE_HOST='h', SOURCE_PASSWORD='***'"},
+		{"mysql replication master", MySQL, "CHANGE MASTER TO MASTER_PASSWORD = 'hunter2'", "CHANGE MASTER TO MASTER_PASSWORD = '***'"},
+		{"mysql start replica", MySQL, "START REPLICA USER='u' PASSWORD='hunter2'", "START REPLICA USER='u' PASSWORD='***'"},
+		{"mysql double-quoted password", MySQL, `CREATE USER a IDENTIFIED BY "hunter2"`, `CREATE USER a IDENTIFIED BY '***'`},
+		{"pg subscription connection", Postgres, "CREATE SUBSCRIPTION s CONNECTION 'host=h password=hunter2 dbname=d' PUBLICATION p", "CREATE SUBSCRIPTION s CONNECTION '***' PUBLICATION p"},
+		{"pg subscription quoted password", Postgres, "ALTER SUBSCRIPTION s CONNECTION 'host=h password=''hun ter2'''", "ALTER SUBSCRIPTION s CONNECTION '***'"},
+		{"pg dblink_connect", Postgres, "SELECT dblink_connect('c', 'host=h password=hunter2')", "SELECT dblink_connect('c', '***')"},
+		{"pg dblink", Postgres, "SELECT * FROM dblink('host=h password=hunter2', 'SELECT 1') AS t(a int)", "SELECT * FROM dblink('***', 'SELECT 1') AS t(a int)"},
+		{"pg dblink_exec", Postgres, "SELECT dblink_exec('dbname=d password=hunter2', 'DELETE FROM t')", "SELECT dblink_exec('***', 'DELETE FROM t')"},
+		{"pg uri", Postgres, "SELECT dblink_connect('postgresql://u:hunter2@h/d')", "SELECT dblink_connect('***')"},
+		{"pg escape string", Postgres, `SELECT dblink_connect(E'password=hunter2')`, `SELECT dblink_connect('***')`},
+		{"pg dollar string", Postgres, "SELECT dblink_connect($$password=hunter2$$)", "SELECT dblink_connect('***')"},
+		{"duckdb attach postgres", DuckDB, "ATTACH 'host=h password=hunter2' AS pg (TYPE postgres)", "ATTACH '***' AS pg (TYPE postgres)"},
+		{"duckdb attach mysql", DuckDB, "ATTACH 'mysql:host=h user=u password=hunter2' AS m", "ATTACH '***' AS m"},
+		{"duckdb create secret", DuckDB, "CREATE SECRET s (TYPE s3, KEY_ID 'AKIA1', SECRET 'hunter2', REGION 'eu')", "CREATE SECRET s (TYPE s3, KEY_ID '***', SECRET '***', REGION '***')"},
+		{"duckdb create persistent secret", DuckDB, "CREATE OR REPLACE PERSISTENT SECRET (TYPE huggingface, TOKEN 'hunter2')", "CREATE OR REPLACE PERSISTENT SECRET (TYPE huggingface, TOKEN '***')"},
+		{"duckdb azure connection string", DuckDB, "CREATE TEMPORARY SECRET (TYPE azure, CONNECTION_STRING 'AccountName=a;AccountKey=hunter2')", "CREATE TEMPORARY SECRET (TYPE azure, CONNECTION_STRING '***')"},
+		{"state ends with the statement", MySQL, "SET PASSWORD FOR a = 'x'; SELECT 'keep' = 'keep'", "SET PASSWORD FOR a = '***'; SELECT 'keep' = 'keep'"},
+		{"create secret ends with the statement", DuckDB, "CREATE SECRET (TYPE s3, SECRET 'x'); SELECT 'keep'", "CREATE SECRET (TYPE s3, SECRET '***'); SELECT 'keep'"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -215,7 +240,7 @@ func FuzzDialects(f *testing.F) {
 		"$", "$$", "$a", "/*M!", "WITH (", ")))", "EXPLAIN (", "PASSWORD", "IDENTIFIED BY '", "\x00\xff",
 		"DELIMITER $$\nSELECT 1; DROP TABLE t$$", "delimiter ;;\nEND;;\nDELIMITER ;\n", "DELIMITER '", "DELIMITER \\",
 		"SELECT 1; DELIMITER //\n", "\tDELIMITER\r\n",
-		"[", "[a;b]", "CREATE TRIGGER t BEGIN SELECT 1; END;", "CREATE TEMP TRIGGER t BEGIN SELECT CASE WHEN 1 THEN 2 END; END; DROP TABLE t",
+		"SET PASSWORD FOR a = '", "CREATE SECRET (", "'password=", "SOURCE_PASSWORD=", "ALTER USER a IDENTIFIED BY 'x' REPLACE", "[", "[a;b]", "CREATE TRIGGER t BEGIN SELECT 1; END;", "CREATE TEMP TRIGGER t BEGIN SELECT CASE WHEN 1 THEN 2 END; END; DROP TABLE t",
 	} {
 		f.Add(s)
 	}
@@ -236,7 +261,16 @@ func FuzzDialects(f *testing.F) {
 			if c.ReadOnly && c.Risk != tile.RiskNone {
 				t.Fatalf("read-only and risky: %+v for %q", c, in)
 			}
-			_ = d.Redact(in)
+			r := d.Redact(in)
+			// No literal left behind holds a password, and a second pass changes nothing.
+			for _, tok := range d.lex(r) {
+				if tok.kind == tokString && redact.Has(r[tok.start:tok.end]) {
+					t.Fatalf("literal %q kept in %q from %q", r[tok.start:tok.end], r, in)
+				}
+			}
+			if again := d.Redact(r); again != r {
+				t.Fatalf("redacting %q again gave %q", r, again)
+			}
 		}
 	})
 }

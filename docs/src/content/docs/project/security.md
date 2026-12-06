@@ -17,7 +17,7 @@ Database credentials, query results, history and audit data, and above all the a
 |---|---|
 | Theft of the config directory or a backup | Passwords are encrypted with AES-256-GCM. The master key lives in the OS keychain, not beside the vault. Files are mode `0600` in a `0700` directory. |
 | A host with no keychain | A key file (`TESSERA_MASTER_KEY_FILE`) or an Argon2id passphrase (`TESSERA_PASSPHRASE`), clearly weaker and documented as such. |
-| Secrets in logs, history, or audit | Statements are redacted before they are stored. Secret values have a type that prints `[redacted]`. Passwords never appear in flags, config files, or connection strings, so they cannot reach parse errors. |
+| Secrets in logs, history, or audit | Statements are redacted before they are stored: strings in password positions, every string of a DuckDB `CREATE SECRET`, and any string holding a connection string with a password. Stored errors are redacted too. `tess history clear` and `tess audit clear` remove entries stored before redaction covered a form. Secret values have a type that prints `[redacted]`. Passwords never appear in flags, config files, or connection strings, so they cannot reach parse errors. |
 | Cross-site requests to `tess serve` | Origin checks on every state-changing request, plus `SameSite=Strict` cookies. |
 | DNS rebinding against a local server | A `Host` header allowlist, always on. |
 | Other local processes or websites reaching the server | Loopback by default, and a random one-time token handed to the browser through the launch URL. |

@@ -89,7 +89,15 @@ A full result grid is not a cancel. When a result passes the [display limit](/gu
 
 ## History and audit
 
-Every statement you run goes into the connection's history, redacted so that passwords in statements like `CREATE USER ... PASSWORD '...'` are removed first. Turn history off per connection with `--no-history`.
+Every statement you run goes into the connection's history, redacted first. Redaction hides:
+
+- a string after a password keyword: `PASSWORD '...'`, `IDENTIFIED BY '...'`, `REPLACE '...'` (the current password), `SET PASSWORD FOR user = '...'`, and replication settings such as `SOURCE_PASSWORD = '...'`
+- every string in DuckDB's `CREATE SECRET`
+- in any statement, a whole string that holds a connection string with a password, such as `password=...` or `user:password@host`. This covers PostgreSQL's `CREATE SUBSCRIPTION ... CONNECTION '...'` and `dblink`, and DuckDB's `ATTACH '...'`.
+
+Databases often quote the statement in an error, so the stored error is redacted too: passwords in connection strings are hidden, and when redaction changed the statement, or the database reports a syntax error, quoted text in the error is replaced by `[quoted text hidden]`. You still see the whole error when the statement fails.
+
+Redaction recognizes these forms; it does not understand every statement. A password passed some other way, such as a bare unquoted word or an argument to your own function, is stored as written. Turn history off per connection with `--no-history`.
 
 Every write also goes into the audit log, with the operating system user, the connection, the redacted statement, and the number of rows changed, even when history is off. Each entry carries the hash of the one before it:
 
@@ -99,6 +107,25 @@ tess audit verify
 ```
 
 The chain shows that entries were changed or removed. It cannot stop someone with access to your files from rewriting the whole log; forward it elsewhere if you need that.
+
+### Clearing history and audit
+
+Versions before 0.6.3 stored some passwords that redaction now hides, such as those in connection strings and in error text. To remove what is already stored:
+
+```sh
+tess history clear -c app    # one connection's history; without -c, all of it
+tess audit clear             # asks first; --yes in scripts
+```
+
+Clearing the audit log removes every entry and starts a new chain. Its first entry records who cleared it, when, how many entries went, and the hash of the last one, so `tess audit verify` reports the gap instead of passing silently:
+
+```sh
+tess audit verify
+# audit log intact: 12 entries
+# the log was cleared by alice at 2026-12-06 10:00:00, 1832 entries removed
+```
+
+Keep a copy of `state.db` first if you need the old entries.
 
 ## Untrusted data
 

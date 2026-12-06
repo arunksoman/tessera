@@ -49,7 +49,7 @@ A plugin gets a connection's password only when it opens that connection, throug
 
 ## Secrets in history and logs
 
-Statements are redacted before they reach history or the audit log, so `ALTER USER app PASSWORD 'hunter2'` is stored without the password. Errors from the database driver are built from connection settings that never include the password. tess refuses to save a profile field whose name looks like a secret (containing `pass`, `pwd`, `secret`, or `token`), so a password set with `--set` cannot end up in `config.toml` by mistake.
+Statements are redacted before they reach history or the audit log, so `ALTER USER app PASSWORD 'hunter2'` is stored without the password, and so is a connection string such as the one in `dblink('host=db password=...')`. Errors about connecting are built from connection settings that never include the password. Errors about a statement can quote it, so before an error is stored, passwords in connection strings are hidden, and quoted text is cut when redaction changed the statement or the database reports a syntax error. See [History and audit](/guides/safety/#history-and-audit) for what redaction covers, and how to clear entries stored by older versions. tess refuses to save a profile field whose name looks like a secret (containing `pass`, `pwd`, `secret`, or `token`), so a password set with `--set` cannot end up in `config.toml` by mistake.
 
 ## Moving to a new machine
 

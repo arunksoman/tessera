@@ -4,23 +4,15 @@ import (
 	"context"
 	"log/slog"
 	"regexp"
+
+	"github.com/arunksoman/tessera/internal/redact"
 )
 
 // secretAttr matches attribute keys whose values are always hidden.
 var secretAttr = regexp.MustCompile(`(?i)pass|pwd|secret|token|credential|api_?key|private_?key`)
 
-var (
-	// urlPassword is the password in scheme://user:password@host.
-	urlPassword = regexp.MustCompile(`(://[^:/@\s]*:)[^@\s]*@`)
-	// kvPassword is password=value in a DSN or an error that quotes one.
-	kvPassword = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|token)(\s*=\s*)('[^']*'|"[^"]*"|[^\s"']+)`)
-)
-
 // RedactText hides passwords in connection URLs and key=value strings.
-func RedactText(s string) string {
-	s = urlPassword.ReplaceAllString(s, "${1}"+redactedDisplay+"@")
-	return kvPassword.ReplaceAllString(s, "${1}${2}"+redactedDisplay)
-}
+func RedactText(s string) string { return redact.Text(s) }
 
 // NewLogHandler wraps h so secrets do not reach logs: attributes with secret-looking keys
 // print as [redacted], and passwords inside messages, strings, and errors are hidden. It is

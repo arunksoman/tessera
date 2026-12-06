@@ -18,6 +18,8 @@ import (
 	"runtime"
 	"sync"
 
+	"github.com/arunksoman/tessera/internal/redact"
+
 	"github.com/zalando/go-keyring"
 	"golang.org/x/crypto/argon2"
 )
@@ -32,7 +34,7 @@ const (
 	saltFile        = "secrets.salt"
 	keyringService  = "tessera"
 	keyringAccount  = "master-key"
-	redactedDisplay = "[redacted]"
+	redactedDisplay = redact.Hidden
 )
 
 // Secret holds a sensitive value. Every way of printing it gives "[redacted]".

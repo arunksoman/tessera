@@ -20,6 +20,7 @@ type fakeTile struct {
 	secret          string
 	dialled         bool
 	failOn          string
+	failMsg         string // the error for failOn, "boom" when empty
 	closedStream    int
 	closedSession   int
 	closedConn      int
@@ -82,6 +83,9 @@ func (s fakeSession) Ping(context.Context) error { return s.f.pingErr }
 func (s fakeSession) Execute(ctx context.Context, req tile.Request) (tile.ResultStream, error) {
 	s.f.executed = append(s.f.executed, req.Text)
 	if s.f.failOn != "" && strings.Contains(req.Text, s.f.failOn) {
+		if s.f.failMsg != "" {
+			return nil, errors.New(s.f.failMsg)
+		}
 		return nil, errors.New("boom")
 	}
 	return &fakeStream{ctx: ctx, more: s.f.batches, f: s.f, args: len(req.Args), insert: strings.HasPrefix(req.Text, "INSERT")}, nil
@@ -247,6 +251,53 @@ func TestHistoryIsRedacted(t *testing.T) {
 	}
 	if strings.Contains(h[0].Statement, "hunter2") {
 		t.Fatalf("secret in history: %s", h[0].Statement)
+	}
+}
+
+// Databases quote statements in errors, so stored error text must not undo redaction.
+func TestStoredErrorsHideSecrets(t *testing.T) {
+	cases := []struct {
+		name, stmt, msg string
+		keep            string // still in the stored error
+	}{
+		{"redacted statement quoted back", "CREATE ROLE a PASSWORD 'hunter2'",
+			`ERROR: syntax error at or near "'hunter2'" (SQLSTATE 42601)`, "(SQLSTATE 42601)"},
+		{"redacted statement, not a syntax error", "ALTER ROLE a PASSWORD 'hunter2'",
+			`ERROR: role "a" does not exist, given 'hunter2'`, "ERROR: role"},
+		{"unparsed statement", "ALTER USER a IDENTIFIED BY hunter2",
+			"Error 1064: You have an error in your SQL syntax; check the manual near 'hunter2' at line 1", "Error 1064"},
+		{"unclosed quote", "ALTER USER a IDENTIFIED BY hunter2",
+			"syntax error near 'hunter2", "syntax error near"},
+		{"connection string in the error", "SELECT dblink_connect('c', 'host=h password=hunter2')",
+			"could not establish connection: host=h password=hunter2", "could not establish connection"},
+		{"multi-line error", "CREATE ROLE a PASSWORD 'hunter2'",
+			"first line\nnear 'hunter2'", "first line\nnear "},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fx := setup(t, store.Profile{})
+			fx.f.failOn, fx.f.failMsg = "hunter2", c.msg
+			err := run(fx, c.stmt, nil)
+			if err == nil || !strings.Contains(err.Error(), "hunter2") {
+				t.Fatalf("the caller should get the whole error: %v", err)
+			}
+			h, _ := fx.s.History("dev", 1)
+			if len(h) != 1 || strings.Contains(h[0].Error, "hunter2") || !strings.Contains(h[0].Error, c.keep) {
+				t.Fatalf("history = %+v", h)
+			}
+			if _, err := fx.s.VerifyAudit(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestStoredErrorKeepsOrdinaryText(t *testing.T) {
+	fx := setup(t, store.Profile{})
+	fx.f.failOn, fx.f.failMsg = "UPDATE", `ERROR: relation "t" does not exist`
+	run(fx, "UPDATE t SET a = 'x' WHERE b = 1", nil)
+	if h, _ := fx.s.History("dev", 1); len(h) != 1 || h[0].Error != `ERROR: relation "t" does not exist` {
+		t.Fatalf("history = %+v", h)
 	}
 }
 
