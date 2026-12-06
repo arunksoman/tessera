@@ -387,7 +387,7 @@ func TestSecretPresenceAndDelete(t *testing.T) {
 	if ok, err := fx.e.HasSecret("dev", "password"); err != nil || !ok {
 		t.Fatalf("%v %v", ok, err)
 	}
-	if err := fx.e.DeleteSecret("dev", "password"); err != nil {
+	if err := fx.e.vault.Delete(SecretName("dev", "password")); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := fx.e.HasSecret("dev", "password"); err != nil || ok {
@@ -482,7 +482,7 @@ func TestSaveProfileRenameAndReplace(t *testing.T) {
 // Deleting a profile removes every secret it has, whatever its tile declares.
 func TestDeleteProfileRemovesEverySecret(t *testing.T) {
 	fx := setup(t, store.Profile{})
-	if err := fx.e.SetSecret("dev", "from_an_unloaded_plugin", []byte("x")); err != nil {
+	if err := fx.e.vault.Set(SecretName("dev", "from_an_unloaded_plugin"), []byte("x")); err != nil {
 		t.Fatal(err)
 	}
 	if err := fx.e.DeleteProfile("dev"); err != nil {

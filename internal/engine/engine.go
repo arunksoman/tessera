@@ -112,20 +112,10 @@ func (e *Engine) Warnings(p store.Profile) []string {
 // Store returns the engine's store, for front-ends that manage profiles.
 func (e *Engine) Store() *store.Store { return e.store }
 
-// SetSecret stores one of a profile's secrets in the vault.
-func (e *Engine) SetSecret(profile, name string, value []byte) error {
-	return e.vault.Set(SecretName(profile, name), value)
-}
-
 // HasSecret reports whether a profile's secret is set, without revealing it.
 func (e *Engine) HasSecret(profile, name string) (bool, error) {
 	v, err := e.vault.Get(SecretName(profile, name))
 	return len(v) > 0, err
-}
-
-// DeleteSecret removes one of a profile's secrets from the vault.
-func (e *Engine) DeleteSecret(profile, name string) error {
-	return e.vault.Delete(SecretName(profile, name))
 }
 
 // ErrSecretNeeded refuses to keep a saved secret for a profile that now reaches another server.
