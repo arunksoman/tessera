@@ -26,7 +26,7 @@
 	let values = $state<Record<string, string>>({});
 	let secrets = $state<Record<string, string>>({});
 	// A saved password is kept only for the same server; the API refuses to keep it otherwise.
-	const moved = $derived(serverChanged(editing, tileID, values));
+	const moved = $derived(serverChanged(editing, app.tile(tileID), values));
 	let reveal = $state<Record<string, boolean>>({});
 	let busy = $state(false);
 	let error = $state('');

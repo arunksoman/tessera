@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/arunksoman/tessera/internal/redact"
@@ -251,6 +252,21 @@ func (v *Vault) Delete(name string) error {
 		delete(m, name)
 		return v.save(m)
 	})
+}
+
+// Names returns the sorted names of the secrets that start with prefix, such as all of a profile's.
+func (v *Vault) Names(prefix string) ([]string, error) {
+	var out []string
+	err := v.locked(func(m map[string]string) error {
+		for name := range m {
+			if strings.HasPrefix(name, prefix) {
+				out = append(out, name)
+			}
+		}
+		return nil
+	})
+	slices.Sort(out)
+	return out, err
 }
 
 // DeletePrefix removes every secret whose name starts with prefix, such as all of a profile's.

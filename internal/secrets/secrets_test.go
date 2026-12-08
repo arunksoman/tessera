@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -212,8 +213,14 @@ func TestVaultDeletePrefix(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if names, err := v.Names("dev/"); err != nil || !slices.Equal(names, []string{"dev/password", "dev/token"}) {
+		t.Fatalf("names: %q, %v", names, err)
+	}
 	if err := v.DeletePrefix("dev/"); err != nil {
 		t.Fatal(err)
+	}
+	if names, err := v.Names("dev/"); err != nil || len(names) != 0 {
+		t.Fatalf("names after delete: %q, %v", names, err)
 	}
 	for name, want := range map[string]bool{"dev/password": false, "dev/token": false, "dev2/password": true, "prod/password": true} {
 		if got, err := v.Get(name); err != nil || (got != nil) != want {

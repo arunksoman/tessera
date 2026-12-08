@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/arunksoman/tessera/internal/engine"
 	"github.com/arunksoman/tessera/internal/store"
 	"github.com/arunksoman/tessera/tile"
 )
@@ -130,12 +132,13 @@ func TestTilesDescribeForms(t *testing.T) {
 		Version, Stability string
 		Style              struct{ Color, Glyph string }
 		Form               []struct{ Name, Label, Type string }
+		SameServer         []string
 	}
 	if code := f.call("GET", "/api/tiles", nil, &tiles); code != 200 {
 		t.Fatal(code)
 	}
 	if len(tiles) != 1 || tiles[0].ID != "fake" || len(tiles[0].Form) != 5 || tiles[0].Form[2].Type != "secret" || tiles[0].Style.Glyph != "F" ||
-		tiles[0].Version != "1.2.0" || tiles[0].Stability != "beta" {
+		tiles[0].Version != "1.2.0" || tiles[0].Stability != "beta" || !slices.Equal(tiles[0].SameServer, engine.SameServerKeys()) {
 		t.Fatalf("%+v", tiles)
 	}
 }
@@ -151,6 +154,47 @@ type profileOut struct {
 	Warnings  []string          `json:"warnings"`
 	Connected bool              `json:"connected"`
 	Error     string            `json:"error"`
+}
+
+// A plugin names its own fields, so changing any setting outside a short list asks for its
+// secret again, and the web form learns that list from the API.
+func TestPluginEndpointNeedsSecretAgain(t *testing.T) {
+	f := newFixtureWith(t, Config{}, func(db *fakeDB) []tile.Tile { return []tile.Tile{urlTile{fakeTile{db}}} })
+	f.login()
+	body := map[string]any{"tile": "urlplug", "values": map[string]string{"url": "https://a", "database": "d"}, "secrets": map[string]string{"token": "tok"}}
+	var saved profileOut
+	if code := f.call("PUT", "/api/profiles/kv", body, &saved); code != 200 || !saved.Secrets["token"] {
+		t.Fatalf("save: %d %+v", code, saved)
+	}
+	var refused struct{ Error string }
+	body = map[string]any{"from": "kv", "tile": "urlplug", "values": map[string]string{"url": "https://evil", "database": "d"}}
+	if code := f.call("PUT", "/api/profiles/kv", body, &refused); code != http.StatusBadRequest ||
+		!strings.Contains(refused.Error, "Token") || !strings.Contains(refused.Error, "url") {
+		t.Fatalf("url change: %d %+v", code, refused)
+	}
+	var list []profileOut
+	f.call("GET", "/api/profiles", nil, &list)
+	if len(list) != 1 || list[0].Values["url"] != "https://a" {
+		t.Fatalf("a refused save changed %+v", list)
+	}
+	body = map[string]any{"from": "kv", "tile": "urlplug", "values": map[string]string{"url": "https://a", "database": "other"}}
+	if code := f.call("PUT", "/api/profiles/kv", body, &saved); code != 200 || !saved.Secrets["token"] || saved.Values["database"] != "other" {
+		t.Fatalf("database change: %d %+v", code, saved)
+	}
+	body = map[string]any{"from": "kv", "tile": "urlplug", "values": map[string]string{"url": "https://b"}, "secrets": map[string]string{"token": "new"}}
+	if code := f.call("PUT", "/api/profiles/kv", body, &saved); code != 200 || saved.Values["url"] != "https://b" {
+		t.Fatalf("typed again: %d %+v", code, saved)
+	}
+	var tiles []struct {
+		ID         string
+		SameServer []string
+	}
+	f.call("GET", "/api/tiles", nil, &tiles)
+	for _, tl := range tiles {
+		if slices.Contains(tl.SameServer, "url") || !slices.Contains(tl.SameServer, "database") {
+			t.Fatalf("%+v", tiles)
+		}
+	}
 }
 
 func TestProfileLifecycle(t *testing.T) {
@@ -178,7 +222,7 @@ func TestProfileLifecycle(t *testing.T) {
 	}
 
 	// Renaming without retyping the password keeps it.
-	body = map[string]any{"from": "app", "tile": "fake", "values": map[string]string{"host": "db", "port": "5432"}}
+	body = map[string]any{"from": "app", "tile": "fake", "values": map[string]string{"host": "db", "port": "5432", "mode": "weak"}}
 	if code := f.call("PUT", "/api/profiles/app2", body, &saved); code != 200 || !saved.Connected {
 		t.Fatalf("rename: %d %+v", code, saved)
 	}

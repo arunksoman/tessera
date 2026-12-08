@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -121,32 +122,67 @@ func (e *Engine) HasSecret(profile, name string) (bool, error) {
 // ErrSecretNeeded refuses to keep a saved secret for a profile that now reaches another server.
 var ErrSecretNeeded = errors.New("a saved secret must be entered again")
 
-// endpointKeys are the settings that say which server a profile reaches. When one changes, a
-// saved password would be sent to a server it was not given for.
-var endpointKeys = []string{"host", "port", "socket", "sslmode", "tlsmode"}
+// sameServerKeys are the settings that can change while a profile still reaches the same
+// server. Tiles name their own fields, so every other setting counts as a server change: a
+// saved password would otherwise be sent to a server it was not given for.
+var sameServerKeys = []string{"create", "database", "user"}
 
-// SaveProfile saves a profile and its secrets, for every front-end. secrets holds the ones the
-// user typed; a secret left out keeps the saved one, but only while the profile still reaches
-// the same server: when its tile, host, port, socket, or TLS mode changes, a saved secret must
-// be entered again. A profile that a rename or Replace takes the name of loses all its
-// secrets, so none of them reach another server.
-func (e *Engine) SaveProfile(p store.Profile, opt store.SaveOptions, secrets map[string][]byte) error {
-	var fields []tile.FormField
-	defaults := map[string]string{}
-	if t, ok := e.tiles[p.Tile]; ok {
-		for _, f := range t.Manifest().ConnForm.Fields {
-			if f.Type == "secret" {
-				fields = append(fields, f)
-			}
-			defaults[f.Name] = f.Default
+// SameServerKeys returns the settings that can change without a saved secret being entered
+// again, for front-ends that show the rule as a form is filled in.
+func SameServerKeys() []string { return slices.Clone(sameServerKeys) }
+
+// serverChange names the first setting that sends p to another server than old, or returns ""
+// when it reaches the same one. form is p's tile's form.
+func serverChange(old, p store.Profile, form []tile.FormField) string {
+	if old.Tile != p.Tile {
+		return "database type"
+	}
+	empty, secret := map[string]string{}, map[string]bool{}
+	for _, f := range form {
+		secret[f.Name] = f.Type == "secret"
+		// A form shows an empty setting as the default, a bool as false, and an enum as its
+		// first option, and saves what it shows, so those are the same setting.
+		switch {
+		case f.Default != "":
+			empty[f.Name] = f.Default
+		case f.Type == "bool":
+			empty[f.Name] = "false"
+		case f.Type == "enum" && len(f.Options) > 0:
+			empty[f.Name] = f.Options[0]
 		}
 	}
-	// A form fills in defaults, so an empty value and the default are the same setting.
 	value := func(p store.Profile, k string) string {
 		if v := p.Values[k]; v != "" {
 			return v
 		}
-		return defaults[k]
+		return empty[k]
+	}
+	keys := slices.Concat(slices.Collect(maps.Keys(old.Values)), slices.Collect(maps.Keys(p.Values)))
+	slices.Sort(keys)
+	for _, k := range keys {
+		if !secret[k] && !slices.Contains(sameServerKeys, k) && value(old, k) != value(p, k) {
+			return k
+		}
+	}
+	return ""
+}
+
+// SaveProfile saves a profile and its secrets, for every front-end. secrets holds the ones the
+// user typed; a secret left out keeps the saved one, but only while the profile still reaches
+// the same server: when its tile or any setting outside SameServerKeys changes, a saved secret
+// must be entered again. A profile whose tile is not loaded keeps none, since its secrets
+// cannot be told from its settings. A profile that a rename or Replace takes the name of
+// loses all its secrets, so none of them reach another server.
+func (e *Engine) SaveProfile(p store.Profile, opt store.SaveOptions, secrets map[string][]byte) error {
+	t, loaded := e.tiles[p.Tile]
+	var form, fields []tile.FormField
+	if loaded {
+		form = t.Manifest().ConnForm.Fields
+		for _, f := range form {
+			if f.Type == "secret" {
+				fields = append(fields, f)
+			}
+		}
 	}
 	kept := map[string][]byte{} // saved secrets of the edited profile that stay
 	if opt.From != "" {
@@ -154,15 +190,18 @@ func (e *Engine) SaveProfile(p store.Profile, opt store.SaveOptions, secrets map
 		if err != nil {
 			return err
 		}
-		changed := ""
-		if old.Tile != p.Tile {
-			changed = "database type"
-		}
-		for _, k := range endpointKeys {
-			if changed == "" && value(old, k) != value(p, k) {
-				changed = k
+		if !loaded {
+			names, err := e.vault.Names(opt.From + "/")
+			if err != nil {
+				return err
+			}
+			for _, n := range names {
+				if n = strings.TrimPrefix(n, opt.From+"/"); len(secrets[n]) == 0 {
+					return fmt.Errorf("%w: %s, because the database type %q is not loaded", ErrSecretNeeded, n, p.Tile)
+				}
 			}
 		}
+		changed := serverChange(old, p, form)
 		for _, f := range fields {
 			if len(secrets[f.Name]) > 0 {
 				continue

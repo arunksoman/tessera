@@ -39,7 +39,7 @@ Under **Save as**:
 - **Read-only** refuses writes. See [Safety](/guides/safety/#read-only-connections).
 - **Keep no query history** turns history off for this connection. Writes are still audited.
 
-When you edit a connection, a password left blank keeps the saved one, but only while the connection reaches the same server. If you change the database type, host, port, socket, or TLS mode, the field says *Enter again: the server changed*, and saving without it is refused, so a password is never sent to a server it was not given for.
+When you edit a connection, a password left blank keeps the saved one, but only while the connection reaches the same server. If you change any setting other than the database or user, such as the host, port, TLS mode, or a plugin's own url, the field says *Enter again: the server changed*, and saving without it is refused, so a password is never sent to a server it was not given for.
 
 Environment tags, which make production connections confirm every write, are set with `tess profile add --env production` or in the TUI. The web app keeps a profile's tag when you edit it.
 

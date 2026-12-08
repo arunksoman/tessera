@@ -23,7 +23,8 @@ The keychain is the default, and the strongest option on a desktop: a copy of yo
 
 A stored password belongs to one profile and one server:
 
-- Editing a profile in the web app or TUI keeps the saved password when you leave the field blank, but not when the database type, host, port, socket, or TLS mode changes. Then saving is refused until you enter the password again, so it is never sent to a server it was not given for.
+- Editing a profile in the web app or TUI keeps the saved password when you leave the field blank, but only while the profile reaches the same server. Changing the database, the user, or whether a file is created keeps it. Changing anything else asks for it again: the database type, host, port, socket, TLS mode, a certificate, and every setting a plugin names itself, such as a `url` or `endpoint`. Saving is refused until you enter the password again, so it is never sent to a server it was not given for.
+- A profile whose plugin is not installed or not loaded keeps no secret on edit: tess cannot tell its secrets from its other settings, so every saved secret must be entered again.
 - A new or renamed profile cannot take the name of another profile in the web app or TUI. With `tess profile add --replace`, the replaced profile's stored passwords are dropped.
 - Deleting a profile, in any front end, deletes every secret stored for it.
 
