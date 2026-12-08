@@ -136,9 +136,12 @@ func (d Dialect) lexUntil(s string, stop func(token) bool) []token {
 			for end < len(s) && isWordPart(s[end]) {
 				end++
 			}
-			// Postgres E'...' strings honour backslashes.
+			// Postgres E'...' strings honour backslashes; U&'...' strings do not.
 			if d.dollarQuote && end == i+1 && (c == 'e' || c == 'E') && end < len(s) && s[end] == '\'' {
 				end = quoted(s, end, '\'', true)
+				emit(tokString, i, end)
+			} else if d.dollarQuote && end == i+1 && (c == 'u' || c == 'U') && strings.HasPrefix(s[end:], "&'") {
+				end = quoted(s, end+1, '\'', false)
 				emit(tokString, i, end)
 			} else {
 				emit(tokWord, i, end)

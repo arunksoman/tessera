@@ -1,6 +1,7 @@
 package sqlish
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,6 +27,7 @@ func TestSplit(t *testing.T) {
 		{"tagged dollar quote", Postgres, "DO $a$ ; $$ ; $a$; SELECT 2", []string{"DO $a$ ; $$ ; $a$", "SELECT 2"}},
 		{"dollar param is not a quote", Postgres, "SELECT $1; SELECT $2", []string{"SELECT $1", "SELECT $2"}},
 		{"pg E string backslash", Postgres, `SELECT E'a\';b'; SELECT 2`, []string{`SELECT E'a\';b'`, "SELECT 2"}},
+		{"pg unicode string", Postgres, `SELECT U&'a'';b'; SELECT 2`, []string{`SELECT U&'a'';b'`, "SELECT 2"}},
 		{"pg plain string has no backslash escape", Postgres, `SELECT 'a\'; SELECT 2`, []string{`SELECT 'a\'`, "SELECT 2"}},
 		{"pg quoted identifier", Postgres, `SELECT ";"; SELECT 2`, []string{`SELECT ";"`, "SELECT 2"}},
 		{"mysql backslash escape", MySQL, `SELECT 'a\';b'; SELECT 2`, []string{`SELECT 'a\';b'`, "SELECT 2"}},
@@ -217,6 +219,13 @@ func TestRedact(t *testing.T) {
 		{"pg uri", Postgres, "SELECT dblink_connect('postgresql://u:hunter2@h/d')", "SELECT dblink_connect('***')"},
 		{"pg escape string", Postgres, `SELECT dblink_connect(E'password=hunter2')`, `SELECT dblink_connect('***')`},
 		{"pg dollar string", Postgres, "SELECT dblink_connect($$password=hunter2$$)", "SELECT dblink_connect('***')"},
+		{"pg unicode string password", Postgres, "ALTER ROLE bob PASSWORD U&'secret'", "ALTER ROLE bob PASSWORD '***'"},
+		{"pg lowercase unicode string password", Postgres, "ALTER ROLE bob PASSWORD u&'secret'", "ALTER ROLE bob PASSWORD '***'"},
+		{"pg unicode string with escapes", Postgres, `CREATE ROLE bob PASSWORD U&'s\0065cr''et' LOGIN`, "CREATE ROLE bob PASSWORD '***' LOGIN"},
+		{"pg unicode string with uescape", Postgres, "ALTER ROLE bob PASSWORD U&'s!0065cret' UESCAPE '!'", "ALTER ROLE bob PASSWORD '***' UESCAPE '!'"},
+		{"pg unicode connection string", Postgres, "SELECT dblink_connect(U&'password=hunter2')", "SELECT dblink_connect('***')"},
+		{"pg unicode string in subscription", Postgres, "CREATE SUBSCRIPTION s CONNECTION U&'host=h password=hunter2' PUBLICATION p", "CREATE SUBSCRIPTION s CONNECTION '***' PUBLICATION p"},
+		{"duckdb unicode string password", DuckDB, "ATTACH U&'host=h password=hunter2' AS pg (TYPE postgres)", "ATTACH '***' AS pg (TYPE postgres)"},
 		{"duckdb attach postgres", DuckDB, "ATTACH 'host=h password=hunter2' AS pg (TYPE postgres)", "ATTACH '***' AS pg (TYPE postgres)"},
 		{"duckdb attach mysql", DuckDB, "ATTACH 'mysql:host=h user=u password=hunter2' AS m", "ATTACH '***' AS m"},
 		{"duckdb create secret", DuckDB, "CREATE SECRET s (TYPE s3, KEY_ID 'AKIA1', SECRET 'hunter2', REGION 'eu')", "CREATE SECRET s (TYPE s3, KEY_ID '***', SECRET '***', REGION '***')"},
@@ -234,9 +243,40 @@ func TestRedact(t *testing.T) {
 	}
 }
 
+// A U&'...' string is one token in PostgreSQL and DuckDB, and only when U& touches the quote.
+func TestLexUnicodeString(t *testing.T) {
+	kinds := func(d Dialect, s string) []tokenKind {
+		var ks []tokenKind
+		for _, tok := range d.lex(s) {
+			ks = append(ks, tok.kind)
+		}
+		return ks
+	}
+	cases := []struct {
+		d    Dialect
+		in   string
+		want []tokenKind
+	}{
+		{Postgres, "U&'a'", []tokenKind{tokString}},
+		{Postgres, "u&'a''b'", []tokenKind{tokString}},
+		{DuckDB, "U&'a'", []tokenKind{tokString}},
+		{Postgres, "u & 'a'", []tokenKind{tokWord, tokOther, tokString}},
+		{Postgres, "u&('a')", []tokenKind{tokWord, tokOther, tokOther, tokString, tokOther}},
+		{Postgres, "menu&'a'", []tokenKind{tokWord, tokOther, tokString}},
+		{Postgres, `U&"a"`, []tokenKind{tokWord, tokOther, tokIdent}},
+		{MySQL, "u&'a'", []tokenKind{tokWord, tokOther, tokString}},
+		{SQLite, "u&'a'", []tokenKind{tokWord, tokOther, tokString}},
+	}
+	for _, c := range cases {
+		if got := kinds(c.d, c.in); !slices.Equal(got, c.want) {
+			t.Errorf("%s %q: got %v, want %v", c.d.id, c.in, got, c.want)
+		}
+	}
+}
+
 func FuzzDialects(f *testing.F) {
 	for _, s := range []string{
-		"SELECT 1; DROP TABLE t", "/*! DROP */", "$a$ $$ $a$", "E'\\''", "'", "\"", "`", "/*", "--", "#",
+		"SELECT 1; DROP TABLE t", "/*! DROP */", "$a$ $$ $a$", "E'\\''", "U&'", "u&'a''", "'", "\"", "`", "/*", "--", "#",
 		"$", "$$", "$a", "/*M!", "WITH (", ")))", "EXPLAIN (", "PASSWORD", "IDENTIFIED BY '", "\x00\xff",
 		"DELIMITER $$\nSELECT 1; DROP TABLE t$$", "delimiter ;;\nEND;;\nDELIMITER ;\n", "DELIMITER '", "DELIMITER \\",
 		"SELECT 1; DELIMITER //\n", "\tDELIMITER\r\n",

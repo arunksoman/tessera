@@ -246,16 +246,18 @@ func TestReadOnlyProfileUsesReadOnlySession(t *testing.T) {
 }
 
 func TestHistoryIsRedacted(t *testing.T) {
-	fx := setup(t, store.Profile{})
-	if err := run(fx, "CREATE ROLE a PASSWORD 'hunter2'", nil); err != nil {
-		t.Fatal(err)
-	}
-	h, err := fx.s.History("dev", 10)
-	if err != nil || len(h) != 1 {
-		t.Fatalf("%+v %v", h, err)
-	}
-	if strings.Contains(h[0].Statement, "hunter2") {
-		t.Fatalf("secret in history: %s", h[0].Statement)
+	for _, stmt := range []string{"CREATE ROLE a PASSWORD 'hunter2'", "CREATE ROLE a PASSWORD U&'hunter2'"} {
+		fx := setup(t, store.Profile{})
+		if err := run(fx, stmt, nil); err != nil {
+			t.Fatal(err)
+		}
+		h, err := fx.s.History("dev", 10)
+		if err != nil || len(h) != 1 {
+			t.Fatalf("%+v %v", h, err)
+		}
+		if strings.Contains(h[0].Statement, "hunter2") {
+			t.Fatalf("secret in history: %s", h[0].Statement)
+		}
 	}
 }
 
@@ -277,6 +279,8 @@ func TestStoredErrorsHideSecrets(t *testing.T) {
 			"could not establish connection: host=h password=hunter2", "could not establish connection"},
 		{"multi-line error", "CREATE ROLE a PASSWORD 'hunter2'",
 			"first line\nnear 'hunter2'", "first line\nnear "},
+		{"unicode string password", "ALTER ROLE a PASSWORD U&'hunter2'",
+			`ERROR: role "a" does not exist, given U&'hunter2'`, "ERROR: role"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
