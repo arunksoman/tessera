@@ -91,7 +91,7 @@ A full result grid is not a cancel. When a result passes the [display limit](/gu
 
 Every statement you run goes into the connection's history, redacted first. Redaction hides:
 
-- a string after a password keyword: `PASSWORD '...'`, `IDENTIFIED BY '...'`, `REPLACE '...'` (the current password), `SET PASSWORD FOR user = '...'`, and replication settings such as `SOURCE_PASSWORD = '...'`
+- a string after a password keyword: `PASSWORD '...'`, `IDENTIFIED BY '...'`, `REPLACE '...'` (the current password), `SET PASSWORD FOR user = '...'`, and replication settings such as `SOURCE_PASSWORD = '...'`. On PostgreSQL this includes escape and Unicode strings, `E'...'` and `U&'...'`.
 - every string in DuckDB's `CREATE SECRET`
 - in any statement, a whole string that holds a connection string with a password, such as `password=...` or `user:password@host`. This covers PostgreSQL's `CREATE SUBSCRIPTION ... CONNECTION '...'` and `dblink`, and DuckDB's `ATTACH '...'`.
 
