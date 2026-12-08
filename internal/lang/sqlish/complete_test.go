@@ -94,9 +94,18 @@ func TestCompleteIsQuietInStringsAndComments(t *testing.T) {
 		"SELECT * FROM t -- o|",
 		"SELECT /* o|",
 		`SELECT "o|`,
+		"SELECT E'o|",
+		"SELECT U&'o|",
+		"SELECT u&'it''s o|",
 	} {
 		if _, got := complete(Postgres, in); len(got) != 0 {
 			t.Errorf("%q offered %v", in, got)
+		}
+	}
+	// Right after a closing quote, prefixed strings included.
+	for _, in := range []string{"SELECT 'x'|", "SELECT E'x'|", "SELECT U&'x'|", "SELECT u&'it''s'|"} {
+		if _, got := complete(Postgres, in); len(got) == 0 {
+			t.Errorf("%q offered nothing", in)
 		}
 	}
 	if _, got := complete(Postgres, "SELECT 'x' FROM o|"); !slices.Contains(got, "orders") {
