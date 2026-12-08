@@ -107,6 +107,8 @@ func closed(s string) bool {
 	}
 	if s[0] == 'e' || s[0] == 'E' {
 		s = s[1:]
+	} else if len(s) > 2 && (s[0] == 'u' || s[0] == 'U') && s[1] == '&' {
+		s = s[2:]
 	}
 	if len(s) < 2 || s[len(s)-1] != s[0] {
 		return false
