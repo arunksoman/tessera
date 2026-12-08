@@ -39,6 +39,8 @@ export type Tile = {
 	/** A plugin's own version and how settled it is; built-in tiles have neither. */
 	version?: string;
 	stability?: 'alpha' | 'beta' | 'stable';
+	/** Settings that can change while a saved secret is kept; any other asks for it again. */
+	sameServer?: string[];
 };
 
 export type Profile = {

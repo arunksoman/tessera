@@ -438,6 +438,111 @@ func TestSaveProfileSecrets(t *testing.T) {
 	}
 }
 
+// urlTile stands for a plugin that names its own fields: its server is a url.
+type urlTile struct{ *fakeTile }
+
+func (urlTile) Manifest() tile.Manifest {
+	return tile.Manifest{ID: "urlplug", Name: "URL plugin", ConnForm: tile.Form{Fields: []tile.FormField{
+		{Name: "url", Label: "URL"}, {Name: "database", Label: "Database"}, {Name: "user", Label: "User"},
+		{Name: "timeout", Label: "Timeout", Default: "30"}, {Name: "token", Label: "Token", Type: "secret"},
+		{Name: "compress", Label: "Compress", Type: "bool"}, {Name: "mode", Label: "Mode", Type: "enum", Options: []string{"safe", "weak"}},
+	}}}
+}
+
+// Any setting outside a short list counts as a server change, whatever a tile calls it.
+func TestSaveProfileSecretsDefaultDeny(t *testing.T) {
+	fx := setup(t, store.Profile{Values: map[string]string{"host": "a", "database": "d"}}) // dev, password hunter2
+	e := New(fx.s, fx.e.vault, "tester", fx.f, urlTile{fx.f})
+	plug := store.Profile{Name: "kv", Tile: "urlplug", Values: map[string]string{"url": "https://a", "database": "d", "user": "u"}}
+	if err := e.SaveProfile(plug, store.SaveOptions{}, map[string][]byte{"token": []byte("tok")}); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(name, tileID string, values map[string]string, secrets map[string][]byte) error {
+		return e.SaveProfile(store.Profile{Name: name, Tile: tileID, Values: values}, store.SaveOptions{From: name}, secrets)
+	}
+	// The same server under another database or user keeps the token, and so does a form that
+	// fills in a default.
+	for _, values := range []map[string]string{
+		{"url": "https://a", "database": "other", "user": "u"},
+		{"url": "https://a", "database": "other", "user": "v"},
+		{"url": "https://a", "database": "other", "user": "v", "timeout": "30"},
+		{"url": "https://a", "database": "other", "user": "v", "timeout": "30", "compress": "false", "mode": "safe"},
+	} {
+		if err := edit("kv", "urlplug", values, nil); err != nil || secretOf(t, e, "kv", "token") != "tok" {
+			t.Fatalf("%v: %v", values, err)
+		}
+	}
+	// A new url, or any other setting the engine does not know is safe, needs the token again,
+	// and nothing is saved until it is given.
+	for _, values := range []map[string]string{
+		{"url": "https://evil", "database": "other", "user": "v"},
+		{"url": "https://a", "database": "other", "user": "v", "timeout": "5"},
+		{"url": "https://a", "database": "other", "user": "v", "region": "eu"},
+		{"url": "https://a", "database": "other", "user": "v", "mode": "weak"},
+		{"url": "https://a", "database": "other", "user": "v", "compress": "true"},
+		{"database": "other", "user": "v"},
+	} {
+		err := edit("kv", "urlplug", values, nil)
+		if !errors.Is(err, ErrSecretNeeded) || !strings.Contains(err.Error(), "Token") {
+			t.Fatalf("%v: %v", values, err)
+		}
+		if p, _ := fx.s.Profile("kv"); p.Values["url"] != "https://a" || p.Values["database"] != "other" || p.Values["timeout"] != "30" || p.Values["region"] != "" {
+			t.Fatalf("saved %+v", p)
+		}
+	}
+	if err := edit("kv", "urlplug", map[string]string{"url": "https://b"}, map[string][]byte{"token": []byte("new")}); err != nil || secretOf(t, e, "kv", "token") != "new" {
+		t.Fatalf("typed again: %v", err)
+	}
+	// The built-in fields of before still count, and so does a setting outside the form.
+	for _, values := range []map[string]string{{"host": "a", "tlsmode": "skip-verify"}, {"host": "a", "options": "-c x=y"}} {
+		if err := edit("dev", "fake", values, nil); !errors.Is(err, ErrSecretNeeded) {
+			t.Fatalf("%v: %v", values, err)
+		}
+	}
+	if err := edit("dev", "fake", map[string]string{"host": "a", "database": "x"}, nil); err != nil || secretOf(t, e, "dev", "password") != "hunter2" {
+		t.Fatalf("same server: %v", err)
+	}
+}
+
+// When a profile's tile is not loaded, the engine cannot tell its secrets from its server, so
+// none is kept on edit.
+func TestSaveProfileSecretsUnloadedTile(t *testing.T) {
+	fx := setup(t, store.Profile{})
+	gone := store.Profile{Name: "gone", Tile: "missing", Values: map[string]string{"url": "https://a"}}
+	if err := fx.s.SaveProfile(gone, store.SaveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.e.vault.Set(SecretName("gone", "token"), []byte("tok")); err != nil {
+		t.Fatal(err)
+	}
+	moved := gone
+	moved.Values = map[string]string{"url": "https://evil"}
+	for _, p := range []store.Profile{gone, moved} {
+		err := fx.e.SaveProfile(p, store.SaveOptions{From: "gone"}, nil)
+		if !errors.Is(err, ErrSecretNeeded) || !strings.Contains(err.Error(), "token") || !strings.Contains(err.Error(), "missing") {
+			t.Fatalf("%+v: %v", p.Values, err)
+		}
+	}
+	renamed := moved
+	renamed.Name = "gone2"
+	if err := fx.e.SaveProfile(renamed, store.SaveOptions{From: "gone"}, nil); !errors.Is(err, ErrSecretNeeded) {
+		t.Fatalf("rename: %v", err)
+	}
+	if p, _ := fx.s.Profile("gone"); p.Values["url"] != "https://a" || secretOf(t, fx.e, "gone", "token") != "tok" {
+		t.Fatalf("a refused save changed %+v", p)
+	}
+	// Typing the secret again saves, and a profile with no saved secret needs nothing.
+	if err := fx.e.SaveProfile(moved, store.SaveOptions{From: "gone"}, map[string][]byte{"token": []byte("new")}); err != nil || secretOf(t, fx.e, "gone", "token") != "new" {
+		t.Fatalf("typed again: %v", err)
+	}
+	if err := fx.e.vault.DeletePrefix("gone/"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.e.SaveProfile(gone, store.SaveOptions{From: "gone"}, nil); err != nil {
+		t.Fatalf("no secrets: %v", err)
+	}
+}
+
 func TestSaveProfileRenameAndReplace(t *testing.T) {
 	fx := setup(t, store.Profile{Values: map[string]string{"host": "a"}}) // dev, password hunter2
 	e := fx.e

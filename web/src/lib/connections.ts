@@ -1,6 +1,6 @@
 // Pure helpers for the connection list, start page, and form. No Svelte state here, so
 // scripts/connections.test.mjs can run them under plain Node.
-import type { Profile } from './api.ts';
+import type { FormField, Profile, Tile } from './api.ts';
 
 /**
  * The colours a user can mark a connection with in the web app. Only the name is stored;
@@ -90,14 +90,28 @@ export function relativeTime(at: number, now = Date.now()): string {
 	return 'just now';
 }
 
-/**
- * The settings that say which server a profile reaches, as endpointKeys in
- * internal/engine/engine.go. A saved password is kept only while none of them changes.
- */
-const serverKeys = ['host', 'port', 'socket', 'sslmode', 'tlsmode'];
+/** The value a form shows for an empty setting, as the engine reads it in serverChange. */
+function shown(f: FormField | undefined, v: string): string {
+	if (v || !f) return v;
+	if (f.default) return f.default;
+	if (f.type === 'bool') return 'false';
+	return f.type === 'enum' ? (f.options?.[0] ?? '') : '';
+}
 
-/** Whether an edit sends the profile to another server, so its saved secrets must be typed again. */
-export function serverChanged(editing: Profile | undefined, tile: string, values: Record<string, string>): boolean {
+/**
+ * Whether an edit sends the profile to another server, so its saved secrets must be typed again.
+ * The rule is the engine's: any setting outside the tile's sameServer list counts, whatever the
+ * tile calls it, and a tile that is not loaded keeps no secret.
+ */
+export function serverChanged(editing: Profile | undefined, tile: Tile | undefined, values: Record<string, string>): boolean {
 	if (!editing) return false;
-	return editing.tile !== tile || serverKeys.some((k) => (values[k] ?? '').trim() !== (editing.values[k] ?? ''));
+	if (!tile || editing.tile !== tile.id) return true;
+	const field = (k: string) => tile.form.find((f) => f.name === k);
+	const keys = new Set([...Object.keys(editing.values), ...Object.keys(values)]);
+	return [...keys].some(
+		(k) =>
+			field(k)?.type !== 'secret' &&
+			!tile.sameServer?.includes(k) &&
+			shown(field(k), (values[k] ?? '').trim()) !== shown(field(k), editing.values[k] ?? '')
+	);
 }

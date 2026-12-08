@@ -63,13 +63,54 @@ test('filterProfiles matches name, database type, and address', () => {
 	assert.deepEqual(filterProfiles(ps, 'db1').map((p) => p.name), ['shop-prod']);
 });
 
+// sameServer comes from GET /api/tiles, as engine.SameServerKeys gives it.
+const sameServer = ['create', 'database', 'user'];
+const pg = {
+	id: 'postgres',
+	sameServer,
+	form: [
+		{ name: 'host', type: 'text', default: '127.0.0.1' },
+		{ name: 'port', type: 'int', default: '5432' },
+		{ name: 'user', type: 'text' },
+		{ name: 'password', type: 'secret' },
+		{ name: 'database', type: 'text' },
+		{ name: 'sslmode', type: 'enum', default: 'verify-full', options: ['disable', 'verify-full'] }
+	]
+};
+const plug = {
+	id: 'urlplug',
+	sameServer,
+	form: [
+		{ name: 'url', type: 'text' },
+		{ name: 'database', type: 'text' },
+		{ name: 'token', type: 'secret' },
+		{ name: 'compress', type: 'bool' },
+		{ name: 'mode', type: 'enum', options: ['safe', 'weak'] }
+	]
+};
+
 test('serverChanged says when a saved password must be entered again', () => {
 	const p = profile('app', { host: 'db', port: '5432', database: 'shop' });
-	assert.equal(serverChanged(p, 'postgres', { host: 'db', port: '5432', database: 'other' }), false);
-	assert.equal(serverChanged(p, 'postgres', { host: 'db2', port: '5432' }), true);
-	assert.equal(serverChanged(p, 'postgres', { host: 'db', port: '6432' }), true);
-	assert.equal(serverChanged(p, 'postgres', { host: 'db', port: '5432', sslmode: 'disable' }), true);
-	assert.equal(serverChanged(p, 'postgres', { host: 'db', port: '5432', socket: '/run' }), true);
-	assert.equal(serverChanged(p, 'mysql', { host: 'db', port: '5432' }), true);
-	assert.equal(serverChanged(undefined, 'postgres', { host: 'db' }), false);
+	assert.equal(serverChanged(p, pg, { host: 'db', port: '5432', database: 'other', user: 'u' }), false);
+	assert.equal(serverChanged(p, pg, { host: 'db', port: '5432', database: 'shop', sslmode: 'verify-full' }), false);
+	assert.equal(serverChanged(p, pg, { host: 'db2', port: '5432' }), true);
+	assert.equal(serverChanged(p, pg, { host: 'db', port: '6432' }), true);
+	assert.equal(serverChanged(p, pg, { host: 'db', port: '5432', sslmode: 'disable' }), true);
+	assert.equal(serverChanged(p, { ...pg, id: 'mysql' }, { host: 'db', port: '5432' }), true);
+	assert.equal(serverChanged(undefined, pg, { host: 'db' }), false);
+	// A setting outside the form, which the form drops, counts too.
+	assert.equal(serverChanged(profile('app', { host: 'db', options: '-c x=y' }), pg, { host: 'db' }), true);
+});
+
+test('serverChanged counts any setting a tile names, except the same-server ones', () => {
+	const p = profile('kv', { url: 'https://a', database: 'd' }, 'urlplug');
+	assert.equal(serverChanged(p, plug, { url: 'https://a', database: 'other' }), false);
+	assert.equal(serverChanged(p, plug, { url: ' https://a ', database: 'd', compress: 'false', mode: 'safe' }), false);
+	assert.equal(serverChanged(p, plug, { url: 'https://evil', database: 'd' }), true);
+	assert.equal(serverChanged(p, plug, { url: 'https://a', compress: 'true' }), true);
+	assert.equal(serverChanged(p, plug, { url: 'https://a', mode: 'weak' }), true);
+	// With no list from the API, nothing is known to be safe.
+	assert.equal(serverChanged(p, { ...plug, sameServer: undefined }, { url: 'https://a', database: 'other' }), true);
+	// A tile that is not loaded keeps no secret.
+	assert.equal(serverChanged(p, undefined, { url: 'https://a', database: 'd' }), true);
 });
