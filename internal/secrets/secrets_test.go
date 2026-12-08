@@ -18,7 +18,14 @@ import (
 func TestSecretNeverPrints(t *testing.T) {
 	s := New([]byte("hunter2"))
 	var logged bytes.Buffer
-	slog.New(slog.NewTextHandler(&logged, nil)).Info("x", "password", s)
+	// No time: a timestamp such as 15:40:13.104 would match the "104" check below.
+	noTime := func(_ []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey {
+			return slog.Attr{}
+		}
+		return a
+	}
+	slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{ReplaceAttr: noTime})).Info("x", "password", s)
 	js, err := json.Marshal(map[string]Secret{"p": s})
 	if err != nil {
 		t.Fatal(err)
