@@ -1,11 +1,11 @@
 ---
 title: The command line
-description: Manage profiles, run queries and scripts, export results, and read history from the shell with tess.
+description: Manage profiles, check connections, read history, and manage plugins from the shell with tess.
 sidebar:
   order: 3
 ---
 
-The `tess` command line is for scripts, pipelines, and quick questions. Every command is listed in the [CLI reference](/reference/cli/); this page shows how they fit together.
+The `tess` command line manages what the [terminal UI](/guides/tui/) and the [web app](/guides/web/) use: profiles, history, the audit log, and plugins. SQL runs in those two. Every command is listed in the [CLI reference](/reference/cli/); this page shows how they fit together.
 
 ## Profiles
 
@@ -33,48 +33,18 @@ tess profile rm app       # also deletes its stored passwords
 tess connect app          # check that it connects, and how long it takes
 ```
 
-## Queries
+## Running SQL
 
-`tess query -c PROFILE` runs SQL given as an argument, or read from standard input when there is none:
-
-```sh
-tess query -c app "SELECT count(*) FROM orders"
-tess query -c app < migration.sql
-pg_dump --schema-only olddb | tess query -c app --yes
-```
-
-A script runs statement by statement in one session, so `BEGIN` ... `COMMIT` and `SET` work as you expect. Before the first statement runs, tess classifies every statement in the script, so a script that would need confirmation halfway through asks first, or is refused, before it changes anything. MySQL and MariaDB scripts may use `DELIMITER` lines, as in the `mysql` client, for procedure and trigger bodies.
-
-### Output formats
-
-| `-f` | Output |
-|---|---|
-| `table` (default) | Aligned columns for reading. Terminal control characters in values are stripped. |
-| `csv` | RFC 4180 CSV with a header row. Cells starting with `=`, `+`, `-`, or `@` are prefixed with `'` so spreadsheets do not run them; `--raw` keeps them as they are. |
-| `json` | A JSON array of objects. Integers and decimals keep every digit. |
-
-Results stream: tess writes rows as they arrive and never holds a whole result in memory, so exporting a large table needs no more memory than a small one.
+SQL runs in `tess tui` and `tess serve`, which share the same safety gate, history, and audit:
 
 ```sh
-tess query -c app -f csv "SELECT * FROM events" | gzip > events.csv.gz
-tess query -c app -f json "SELECT id, total FROM orders WHERE id = 42" | jq '.[0].total'
+tess tui app       # the terminal UI, connected to app
+tess serve         # the web app
 ```
 
-Statements that change rows print `N rows affected` on standard error, so standard output stays clean for data.
+Both export a result or a whole table as CSV, JSON, or JSON Lines, streaming every row to the file: `Alt+E` in the TUI, the export menu in the web app.
 
-### Cancel and timeouts
-
-`Ctrl+C` cancels the running statement on the server, not only the client. `--timeout 30s` does the same after a duration.
-
-### Confirmations in scripts
-
-Statements that need confirmation prompt on the terminal. When nobody can answer, because the SQL came from standard input or there is no terminal, tess refuses the script with exit code 3 instead of guessing. `--yes` answers every confirmation and prints what it confirmed:
-
-```sh
-tess query -c app --yes "DELETE FROM sessions"
-```
-
-See [Safety](/guides/safety/) for what needs confirmation.
+`tess query` was removed in v0.6.4. For scripts, migrations, and pipelines, use the database's own client, such as `psql`, `mysql`, `sqlite3`, or `duckdb`. The web app's SQL tab takes scripts of up to about 4 MiB; load larger files with the database's client.
 
 ## History and audit
 
@@ -93,15 +63,6 @@ History is redacted: passwords in statements such as `ALTER USER ... PASSWORD '.
 | Code | Meaning |
 |---|---|
 | `0` | Success |
-| `1` | Error, such as a connection failure or a SQL error |
+| `1` | Error, such as a connection failure |
 | `2` | Usage error: an unknown command or a bad flag |
-| `3` | Refused by a safety check: read-only, needs confirmation, or declined |
-
-```sh
-tess query -c app < cleanup.sql
-case $? in
-  0) echo "done" ;;
-  3) echo "cleanup needs a human to confirm it" ;;
-  *) echo "cleanup failed" ;;
-esac
-```
+| `3` | Declined: you answered no at a confirmation, such as `tess audit clear` |

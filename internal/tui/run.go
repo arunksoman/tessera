@@ -756,7 +756,7 @@ func (m *Model) showValue(name string, v tile.Value) {
 		text = strings.Join(lines, "\n")
 	}
 	if v.Truncated && v.Kind != tile.KindBytes {
-		text = fmt.Sprintf("The first %d of %d bytes. Export the table, or run tess query, to get all of it.\n\n", len(v.Raw), v.FullSize) + text
+		text = fmt.Sprintf("The first %d of %d bytes. Export it with Alt+E to get all of it.\n\n", len(v.Raw), v.FullSize) + text
 	}
 	m.push(newTextView(ioformat.Display(name), text))
 }

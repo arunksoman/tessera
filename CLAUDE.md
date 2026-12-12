@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project state
 
-Tessera is a plugin-based database client in Go. The `tess` command-line client, terminal UI, and `tess serve` web app exist, for PostgreSQL, MySQL, MariaDB, and SQLite files. The web app is a first slice: connections, tree, SQL tabs, browse, and inline edit. `web/spikes/grid` is a throwaway prototype.
+Tessera is a plugin-based database client in Go. The `tess` command line (profiles, history, audit, plugins), terminal UI, and `tess serve` web app exist, for PostgreSQL, MySQL, MariaDB, and SQLite files. SQL runs only in the TUI and the web app; `tess query` was removed in v0.6.4. The web app is a first slice: connections, tree, SQL tabs, browse, and inline edit. `web/spikes/grid` is a throwaway prototype.
 
 - [design-spec/design.md](design-spec/design.md): the architecture, including parts not yet built.
 - [design-spec/task.md](design-spec/task.md): the checklist that drives the work.
@@ -94,7 +94,7 @@ Dependencies point one way: `cmd/tess` → `internal/cli` → `internal/tui` →
 ### Invariants that are easy to break
 
 - **Streaming:** results flow as `Schema`, then `Batch` frames, then `Done`, pulled through `ResultStream.Next`. Never collect a whole result in memory. `Value.Raw` is valid only until the next `Next`, so copy anything kept.
-- **Previews only on request:** a value is shortened only when `Request.Preview` is set, which front-ends do for showing. Exports, imports, plans, and the CLI must see whole values, and the engine refuses a plan that holds a preview.
+- **Previews only on request:** a value is shortened only when `Request.Preview` is set, which front-ends do for showing. Exports, imports, and plans must see whole values, and the engine refuses a plan that holds a preview.
 - **Lossless values:** values stay canonical bytes. Integers and decimals never pass through a float.
 - **Cancel and early close must stop the server's work.** PostgreSQL uses a server cancel. MySQL needs `KILL QUERY` on a second connection, because cancelling the driver's context only drops the socket while the statement keeps running, and closing driver rows reads every remaining row. So the MySQL tile deliberately gives the driver a non-cancelling context.
 - **`ErrStop` is not a cancel.** When a sink is full, the engine cancels only a read outside a transaction. A write, or anything in a transaction, drains to its end with rows discarded, because cancelling rolls back MariaDB's `RETURNING` writes and aborts PostgreSQL transactions. Cancelling the context always stops the server. Front-ends bound what they hold with `engine.Budget`; its numbers are repeated in `web/src/lib/memory.ts`.

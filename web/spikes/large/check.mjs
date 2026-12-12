@@ -10,6 +10,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 const require = createRequire(path.join(process.env.PLAYWRIGHT_DIR, 'x.js'));
 const pw = require('playwright');
@@ -26,11 +27,20 @@ tess(['profile', 'add', 'db', '--tile', 'sqlite', '--set', `path=${path.join(dir
 
 // Row 1 is 200,000 characters on two lines, row 2 small, row 3 past the 1 MiB a page shows.
 const whole = `first\n${'é"'.repeat(100_000)}`;
-const setup = () => tess(['query', '-c', 'db', '--yes'], `DROP TABLE IF EXISTS docs;
+// The fixture is written with Node's own SQLite, as a user would with the sqlite3 client.
+const sql = (f) => {
+  const db = new DatabaseSync(path.join(dir, 'large.db'), { timeout: 5000 });
+  try {
+    return f(db);
+  } finally {
+    db.close();
+  }
+};
+const setup = () => sql((db) => db.exec(`DROP TABLE IF EXISTS docs;
   CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT, raw BLOB);
   INSERT INTO docs VALUES (1, 'first' || char(10) || replace(hex(zeroblob(100000)), '00', 'é"'), randomblob(100000)), (2, 'small', NULL);
-  INSERT INTO docs VALUES (3, hex(zeroblob(3000000)), NULL);`);
-const stored = (id) => JSON.parse(tess(['query', '-c', 'db', '-f', 'json', `SELECT body FROM docs WHERE id = ${id}`]))[0].body;
+  INSERT INTO docs VALUES (3, hex(zeroblob(3000000)), NULL);`));
+const stored = (id) => sql((db) => db.prepare('SELECT body FROM docs WHERE id = ?').get(id).body);
 
 async function check(page, name, step) {
   const cell = (r, c) => page.locator(`.browse .tr[aria-rowindex="${r + 1}"] .td`).nth(c - 1);
@@ -101,7 +111,7 @@ async function check(page, name, step) {
     await cell(1, 2).click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Set NULL' }).click();
     await page.locator('.td.pending').waitFor();
-    tess(['query', '-c', 'db', '--yes', `UPDATE docs SET body = body || '!' WHERE id = 1`]);
+    sql((db) => db.exec(`UPDATE docs SET body = body || '!' WHERE id = 1`));
     await page.getByRole('button', { name: 'Preview and apply…' }).click();
     await dialog.getByRole('button', { name: 'Apply' }).click();
     await dialog.locator('.error-box').waitFor({ timeout: 15000 });

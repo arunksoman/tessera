@@ -52,11 +52,12 @@ SQLite has no exact decimal type, so it stores decimals as floating point. Colum
 
 ## Load Sakila into SQLite
 
-From a clone of the repository; the data load takes about a minute.
+From a clone of the repository, with the `sqlite3` client. Sakila inserts staff and stores, which refer to each other, so foreign keys are checked at commit.
 
 ```sh
-tess profile add sakila-sqlite --tile sqlite --set path=sakila.db --set create=true --no-history
-tess query -c sakila-sqlite < test/fixtures/sakila/sqlite/sqlite-sakila-schema.sql
-(echo "BEGIN; PRAGMA defer_foreign_keys = ON;"; cat test/fixtures/sakila/sqlite/sqlite-sakila-insert-data.sql; echo "COMMIT;") |
-  tess query -c sakila-sqlite --yes > /dev/null
+sqlite3 sakila.db < test/fixtures/sakila/sqlite/sqlite-sakila-schema.sql
+(echo "BEGIN; PRAGMA defer_foreign_keys = ON;"; cat test/fixtures/sakila/sqlite/sqlite-sakila-insert-data.sql; printf '\nCOMMIT;\n') |
+  sqlite3 sakila.db
+tess profile add sakila-sqlite --tile sqlite --set path=sakila.db --no-history
+tess tui sakila-sqlite
 ```

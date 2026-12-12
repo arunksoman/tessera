@@ -31,10 +31,12 @@ printf '%s\n' "$DB_PASSWORD" | tess profile add app --tile postgres --host db.ex
   --user app --database app --password-stdin
 
 tess connect app
-tess query -c app "SELECT * FROM orders LIMIT 10"
-tess query -c app -f csv "SELECT * FROM orders" > orders.csv
+tess tui app        # run SQL, browse, edit, and export in the terminal
+tess serve          # or in the browser
 tess history -c app
 ```
+
+SQL runs in the TUI and the web app. `tess query` was removed in v0.6.4; for scripts and pipelines, use the database's own client, such as `psql`, `mysql`, or `sqlite3`.
 
 A SQLite profile names a file. tess opens only an existing file unless you add `--set create=true`:
 
@@ -69,7 +71,7 @@ Three panes: an object tree, a SQL editor, and a result grid. Browse a table fro
 
 In the grid: `Enter` edits, `v` shows a whole value, `s` sorts, `f` filters, `c` clears filters, and `u` undoes an edit. `NO_COLOR` is respected. `Ctrl+Enter` needs a terminal that can report it, so `F5` always works.
 
-Results in the grid stop at 50,000 rows each or 64 MiB per run. A read is then cancelled and the grid says it was truncated. A statement that changes data, or runs inside an open transaction, runs to its end with its remaining rows discarded, unless you cancel it. Use `tess query` to stream larger results.
+Results in the grid stop at 50,000 rows each or 64 MiB per run. A read is then cancelled and the grid says it was truncated. A statement that changes data, or runs inside an open transaction, runs to its end with its remaining rows discarded, unless you cancel it. `Alt+E` exports a result or a whole table to a file, streaming every row.
 
 ### Web server
 
@@ -116,11 +118,11 @@ Build it locally with `docker buildx build -t tess .`.
 
 ### Safety
 
-`DROP`, `TRUNCATE`, and `DELETE` or `UPDATE` without `WHERE` need confirmation. Connections created with `--env production` also confirm every write. A script is checked before its first statement runs. In scripts, `--yes` answers confirmations. MySQL scripts may use `DELIMITER` lines, as in the `mysql` client, for procedure and trigger bodies.
+`DROP`, `TRUNCATE`, and `DELETE` or `UPDATE` without `WHERE` need confirmation. Connections created with `--env production` also confirm every write. A script is checked before its first statement runs. MySQL scripts may use `DELIMITER` lines, as in the `mysql` client, for procedure and trigger bodies.
 
 `--read-only` refuses writes in the client and asks the server to enforce read-only as well. This is a guardrail: a session can undo it, and a client cannot prove a statement is harmless. For a hard guarantee, connect with a read-only database role.
 
-Exit codes: `0` success, `1` error, `2` usage error, `3` refused by a safety check.
+Exit codes: `0` success, `1` error, `2` usage error, `3` declined at a confirmation.
 
 ### Plugins
 
@@ -213,15 +215,13 @@ printf 'tessera_dev\n' | tess profile add sakila-mysql --tile mysql --host 127.0
   --user tessera --database sakila --tls DISABLED --password-stdin
 ```
 
-SQLite needs no container. Its tests load Sakila into a temporary file; to keep a copy, build one with tess. Sakila inserts staff and stores, which refer to each other, so foreign keys are checked at commit, and `--yes` answers the data script's `DELETE` statements. The load takes about a minute.
+SQLite needs no container. Its tests load Sakila into a temporary file; to keep a copy, build one with the `sqlite3` client. Sakila inserts staff and stores, which refer to each other, so foreign keys are checked at commit.
 
 ```sh
-tess profile add sakila-sqlite --tile sqlite --set path=sakila.db --set create=true --no-history
-tess query -c sakila-sqlite < test/fixtures/sakila/sqlite/sqlite-sakila-schema.sql
-(echo "BEGIN; PRAGMA defer_foreign_keys = ON;"; cat test/fixtures/sakila/sqlite/sqlite-sakila-insert-data.sql; printf '
-COMMIT;
-') |
-  tess query -c sakila-sqlite --yes > /dev/null
+sqlite3 sakila.db < test/fixtures/sakila/sqlite/sqlite-sakila-schema.sql
+(echo "BEGIN; PRAGMA defer_foreign_keys = ON;"; cat test/fixtures/sakila/sqlite/sqlite-sakila-insert-data.sql; printf '\nCOMMIT;\n') |
+  sqlite3 sakila.db
+tess profile add sakila-sqlite --tile sqlite --set path=sakila.db --no-history
 ```
 
 ## Release

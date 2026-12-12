@@ -34,7 +34,7 @@ The start page lists your saved connections and the ones you opened recently. Cl
 
 Under **Save as**:
 
-- **Connection name** is the profile name, also used by `tess query -c` and `tess tui`. A name another connection has is refused, for a new connection and for a rename, so saving never replaces a connection.
+- **Connection name** is the profile name, also used by `tess tui` and `tess history -c`. A name another connection has is refused, for a new connection and for a rename, so saving never replaces a connection.
 - **Colour** marks the connection's card, sidebar entry, tabs, and footer. Use it as a reminder, for example red for production. Colours do not change behaviour.
 - **Read-only** refuses writes. See [Safety](/guides/safety/#read-only-connections).
 - **Keep no query history** turns history off for this connection. Writes are still audited.
@@ -85,7 +85,7 @@ Use `Cmd` in place of `Ctrl` on macOS. An empty tab shows this list.
 
 **Large values.** A value over 64 KiB arrives as a preview, marked by a double line at the edge of its cell. In a browsed table with a primary key, *View value*, copying, and editing fetch the whole value first, up to 1 MiB; a larger one can be downloaded from the viewer. A query result has no key to fetch by, so it shows previews only: use *All rows as…* in the export menu to run the query again and save every value in full.
 
-**Large results.** A result shows at most 50,000 rows, a run at most 64 MiB, and all tabs together 256 MiB. Past that a read is cancelled on the server and the result is marked as truncated. A statement that changes data, or runs inside an open transaction, is not cancelled: it runs to its end with its remaining rows discarded, and **Cancel** still stops it. To get everything, use *All rows as…* in the export menu or [`tess query`](/guides/cli/).
+**Large results.** A result shows at most 50,000 rows, a run at most 64 MiB, and all tabs together 256 MiB. Past that a read is cancelled on the server and the result is marked as truncated. A statement that changes data, or runs inside an open transaction, is not cancelled: it runs to its end with its remaining rows discarded, and **Cancel** still stops it. To get everything, use *All rows as…* in the export menu.
 
 **Export a result** with the *Export result* button, or by right-clicking the grid, as CSV, JSON, or JSON Lines. Numbers keep every digit, and CSV neutralizes spreadsheet formulas. For a truncated result the menu also offers *All rows as CSV*, *JSON*, and *JSON Lines*, which run the statement again on a separate read-only session and stream every row to a file. The data may have changed since, and the new run does not see the tab's uncommitted changes, temporary tables, or `SET` values. Only statements that read can be exported this way.
 

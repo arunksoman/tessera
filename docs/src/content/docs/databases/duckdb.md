@@ -12,7 +12,7 @@ DuckDB is an official plugin, built from [`plugins/duckdb`](https://github.com/a
 ```sh
 tess plugin install duckdb --serve
 tess profile add warehouse --tile duckdb --set path=warehouse.duckdb
-tess query -c warehouse "SELECT * FROM duckdb_tables()"
+tess tui warehouse
 ```
 
 tess finds the newest release in the official index and trusts the project's signing key without any setup. `--serve` also lets the web app load plugins; leave it out to keep DuckDB to the command line and terminal UI, and turn it on later with `tess plugin serve on`. Pin a release with `--from github:arunksoman/tessera@duckdb-v__DUCKDB_VERSION__`.
@@ -29,14 +29,19 @@ Builds exist for Linux amd64 and arm64 (glibc 2.35 or newer, with `libstdc++`), 
 
 ```sh
 tess profile add lake --tile duckdb --set path=lake.duckdb --set create=true --set external=true
-tess query -c lake --yes "CREATE TABLE trips AS SELECT * FROM read_parquet('trips/*.parquet')"
+```
+
+Then, in the TUI or a SQL tab of the web app:
+
+```sql
+CREATE TABLE trips AS SELECT * FROM read_parquet('trips/*.parquet');
 ```
 
 An in-memory database lives as long as its connection: tables you create stay while tess has the connection open, are shared by its query tabs, and are gone after a reconnect or restart.
 
 ```sh
 tess profile add scratch --tile duckdb
-tess query -c scratch "SELECT 42"
+tess tui scratch
 ```
 
 ## Safety
