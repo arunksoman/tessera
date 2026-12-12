@@ -332,12 +332,43 @@ func (a *App) profileAdd(args []string) error {
 	return nil
 }
 
+// readPassword reads a line with echo off. The read cannot be interrupted, so a signal while
+// it waits turns echo back on before ending the process, as the signal would have.
+func (a *App) readPassword(fd int) ([]byte, error) {
+	state, err := term.GetState(fd)
+	if err != nil {
+		return nil, err
+	}
+	sig, stop := make(chan os.Signal, 1), make(chan struct{})
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sig)
+	defer close(stop)
+	go restoreOnSignal(sig, stop, func() { term.Restore(fd, state); fmt.Fprintln(a.Stderr) }, os.Exit)
+	return term.ReadPassword(fd)
+}
+
+// restoreOnSignal waits for a signal or for stop to close. On a signal it calls restore,
+// then exit with the shell's code for that signal: 128 plus its number, 130 for SIGINT and
+// 143 for SIGTERM.
+func restoreOnSignal(sig <-chan os.Signal, stop <-chan struct{}, restore func(), exit func(int)) {
+	select {
+	case s := <-sig:
+		restore()
+		code := 1
+		if n, ok := s.(syscall.Signal); ok {
+			code = 128 + int(n)
+		}
+		exit(code)
+	case <-stop:
+	}
+}
+
 // readSecret reads one line, without echo on a terminal.
 func (a *App) readSecret() ([]byte, error) {
 	if f, ok := a.Stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
 		fmt.Fprint(a.Stderr, "Password: ")
 		defer fmt.Fprintln(a.Stderr)
-		return term.ReadPassword(int(f.Fd()))
+		return a.readPassword(int(f.Fd()))
 	}
 	line, err := bufio.NewReader(a.Stdin).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {

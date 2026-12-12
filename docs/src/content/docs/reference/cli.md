@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-Flags may come before or after positional arguments. `tess help` prints a summary. Exit codes: `0` success, `1` error, `2` usage error, `3` refused by a safety check.
+Flags may come before or after positional arguments. `tess help` prints a summary. Exit codes: `0` success, `1` error, `2` usage error, `3` refused by a safety check. `Ctrl+C` or `SIGTERM` at a password prompt turns echo back on and exits `130` or `143`.
 
 ## tess profile add
 
