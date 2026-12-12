@@ -46,26 +46,19 @@ This page assumes `tess` is [installed](/start/install/) and on your `PATH`.
 	# connected to app in 41ms
 	```
 
-3. **Run a query.** Results stream as a table. Add `-f csv` or `-f json` for other formats.
-
-	```sh
-	tess query -c app "SELECT id, email FROM users ORDER BY id LIMIT 5"
-	tess query -c app -f csv "SELECT * FROM orders" > orders.csv
-	```
-
-	A statement that could destroy data, such as `DELETE` without `WHERE`, asks before it runs. See [Safety](/guides/safety/).
-
-4. **Open the terminal UI.**
+3. **Run a query in the terminal UI.**
 
 	```sh
 	tess tui app
 	```
 
-	Type a statement in the editor and press `F5` or `Ctrl+Enter`. Press `Ctrl+K` for the command palette, `F1` for help, and `Ctrl+Q` to quit.
+	Type a statement in the editor and press `F5` or `Ctrl+Enter`. `Alt+E` exports the result to a file. Press `Ctrl+K` for the command palette, `F1` for help, and `Ctrl+Q` to quit.
+
+	A statement that could destroy data, such as `DELETE` without `WHERE`, asks before it runs. See [Safety](/guides/safety/).
 
 	<Screenshot name="tui-sql" alt="The terminal UI with the object tree, editor, and result grid" />
 
-5. **Open the web app.**
+4. **Open the web app.**
 
 	```sh
 	tess serve
@@ -92,5 +85,5 @@ tess tui sakila
 ## Where next
 
 - [The web app](/guides/web/) and [the terminal UI](/guides/tui/) in depth.
-- [The command line](/guides/cli/) for scripting.
+- [The command line](/guides/cli/) for profiles, history, and plugins.
 - [Your database](/databases/postgresql/): connection options and what each one supports.

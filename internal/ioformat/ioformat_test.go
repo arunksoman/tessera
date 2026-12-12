@@ -130,72 +130,23 @@ func TestJSONEmptyAndSpecialKinds(t *testing.T) {
 	}
 }
 
-func TestTable(t *testing.T) {
-	var b strings.Builder
-	write(t, NewTable(&b), []tile.Field{{Name: "id", Kind: tile.KindInt}, {Name: "name", Kind: tile.KindText}},
-		[]tile.Value{{Kind: tile.KindInt, Raw: []byte("1")}, tile.Text("Ada")},
-		[]tile.Value{{Kind: tile.KindInt, Raw: []byte("22")}, {Kind: tile.KindNull}})
-	want := " id | name\n----+-----\n  1 | Ada\n 22 | NULL\n(2 rows)\n"
-	if b.String() != want {
-		t.Fatalf("got:\n%s\nwant:\n%s", b.String(), want)
-	}
-}
-
-func TestTableStripsTerminalEscapes(t *testing.T) {
-	var b strings.Builder
-	write(t, NewTable(&b), []tile.Field{{Name: "a\x1b[31m", Kind: tile.KindText}},
-		[]tile.Value{tile.Text("x\x1b]0;pwned\x07\ny\tz\x9b31m")})
-	out := b.String()
-	for _, bad := range []string{"\x1b", "\x07", "\x9b"} {
+// Database content could otherwise send terminal escape sequences, retitle the window, or fake
+// extra rows.
+func TestDisplayStripsTerminalEscapes(t *testing.T) {
+	out := CellText(tile.Text("x\x1b]0;pwned\x07\ny\tz\x9b31m")) + Display("a\x1b[31m")
+	for _, bad := range []string{"\x1b", "\x07", "\x9b", "\n", "\t"} {
 		if strings.Contains(out, bad) {
 			t.Fatalf("control character %q reached the terminal: %q", bad, out)
 		}
 	}
-	if lines := strings.Count(out, "\n"); lines != 4 {
-		t.Fatalf("a newline in a value must not add a row: %q", out)
-	}
 }
 
-func TestTableShowsBinarySize(t *testing.T) {
-	var b strings.Builder
-	write(t, NewTable(&b), []tile.Field{{Name: "b", Kind: tile.KindBytes}}, []tile.Value{{Kind: tile.KindBytes, Raw: []byte{0xff, 0, 1}}})
-	if !strings.Contains(b.String(), "<3 bytes>") {
-		t.Fatalf("%q", b.String())
+func TestCellTextShowsNullAndBinarySize(t *testing.T) {
+	if got := CellText(tile.Value{Kind: tile.KindBytes, Raw: []byte{0xff, 0, 1}}); got != "<3 bytes>" {
+		t.Fatalf("%q", got)
 	}
-}
-
-func TestTableStreamsPastItsSizingWindow(t *testing.T) {
-	var b strings.Builder
-	w := NewTable(&b)
-	if err := w.Begin([]tile.Field{{Name: "n", Kind: tile.KindText}}); err != nil {
-		t.Fatal(err)
-	}
-	for range sizingRows + 5 {
-		if err := w.Row([]tile.Value{tile.Text("x")}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if b.Len() == 0 {
-		t.Fatal("nothing written after the sizing window, so the table buffers everything")
-	}
-	if err := w.End(); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(b.String(), "(1005 rows)") {
-		t.Fatalf("footer: %q", b.String()[len(b.String())-30:])
-	}
-}
-
-func TestRowCopiesSoRawCanBeReused(t *testing.T) {
-	var b strings.Builder
-	w := NewTable(&b)
-	w.Begin([]tile.Field{{Name: "n", Kind: tile.KindText}})
-	raw := []byte("first")
-	w.Row([]tile.Value{{Kind: tile.KindText, Raw: raw}})
-	copy(raw, "XXXXX")
-	w.End()
-	if !strings.Contains(b.String(), "first") {
-		t.Fatalf("buffered row aliased driver memory: %q", b.String())
+	if got := CellText(tile.Value{Kind: tile.KindNull}); got != "NULL" {
+		t.Fatalf("%q", got)
 	}
 }
 

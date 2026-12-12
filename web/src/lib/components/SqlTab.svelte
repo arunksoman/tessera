@@ -396,8 +396,8 @@
 					{#if current.truncated}
 						<div class="note" role="status">
 							{#if !current.finishing}
-								Stopped at {rowsOf(current).length.toLocaleString()} rows to protect memory, and cancelled the query. Use Export or
-								<code>tess query</code> to get every row.
+								Stopped at {rowsOf(current).length.toLocaleString()} rows to protect memory, and cancelled the query. Use Export to
+								get every row.
 							{:else if running && !current.done}
 								Showing the first {rowsOf(current).length.toLocaleString()} rows. The statement is still running so its work is kept. Cancel stops it
 								on the server and may undo it.

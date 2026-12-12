@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-Flags may come before or after positional arguments. `tess help` prints a summary. Exit codes: `0` success, `1` error, `2` usage error, `3` refused by a safety check.
+Flags may come before or after positional arguments. `tess help` prints a summary. Exit codes: `0` success, `1` error, `2` usage error, `3` declined at a confirmation.
 
 ## tess profile add
 
@@ -47,21 +47,7 @@ Connects, pings, and prints how long it took. Times out after 15 seconds.
 
 ## tess query
 
-```
-tess query -c NAME [-f table|csv|json] [--yes] [--raw] [--timeout 30s] [SQL]
-```
-
-Runs SQL given as an argument, or read from standard input when none is given. A script runs statement by statement in one session, after the whole script passes the safety gate.
-
-| Flag | Meaning |
-|---|---|
-| `-c NAME` | Profile. Required. |
-| `-f FORMAT` | `table` (default), `csv`, or `json` |
-| `--yes` | Answer yes to every confirmation, printing each one to standard error |
-| `--raw` | In CSV, keep cells starting with `=`, `+`, `-`, or `@` as they are instead of neutralizing them |
-| `--timeout DURATION` | Cancel on the server after this long, such as `30s` or `5m` |
-
-`Ctrl+C` cancels the running statement on the server. Rows go to standard output; `N rows affected` and prompts go to standard error. Without a terminal, or when SQL comes from standard input, statements that need confirmation are refused (exit 3) unless `--yes` is given.
+Removed in v0.6.4. Calling it prints where SQL runs now and exits `2`. Run SQL in [`tess tui`](#tess-tui) or [`tess serve`](#tess-serve), and scripts with the database's own client.
 
 ## tess history
 

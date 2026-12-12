@@ -9,7 +9,7 @@ import Screenshot from '../../../components/Screenshot.astro';
 
 Tessera is an open-source database client. You install one program, `tess`, and use it three ways:
 
-- **`tess query`** runs SQL from the shell and streams results as a table, CSV, or JSON.
+- **`tess`** commands manage connections, history, the audit log, and plugins from the shell.
 - **`tess tui`** opens a terminal UI with an object tree, a SQL editor, and a result grid.
 - **`tess serve`** opens a web app in your browser with the same features and more, such as a table designer and import.
 
@@ -22,8 +22,8 @@ A *tessera* is one tile in a mosaic. In Tessera each database is a tile: Postgre
 | Task | CLI | TUI | Web |
 |---|:-:|:-:|:-:|
 | Save connections with encrypted passwords | ✓ | ✓ | ✓ |
-| Run statements and scripts, with cancel on the server | ✓ | ✓ | ✓ |
-| Export results as CSV or JSON | ✓ | | ✓ (and JSON Lines) |
+| Run statements and scripts, with cancel on the server | | ✓ | ✓ |
+| Export results and tables as CSV, JSON, or JSON Lines | | ✓ | ✓ |
 | Browse schemas, tables, views, and routines | | ✓ | ✓ |
 | Browse a table with server-side sort, filter, and paging | | ✓ | ✓ |
 | Edit cells, preview the SQL, apply in one transaction | | ✓ | ✓ |
@@ -44,7 +44,6 @@ Tessera is in early development. The CLI, TUI, and web app are usable every day 
 ```mermaid
 architecture-beta
     group fe(cloud)[Front ends]
-    service cli(logos:terminal)[tess query] in fe
     service tui(logos:terminal)[tess tui] in fe
     service web(logos:chrome)[tess serve] in fe
 
@@ -58,7 +57,6 @@ architecture-beta
     service lite(logos:sqlite)[SQLite] in dbs
     service duck(logos:duckdb)[DuckDB plugin] in dbs
 
-    cli:R -- L:tui
     tui:R -- L:web
     tui:B --> T:gate
     gate:R -- L:store
