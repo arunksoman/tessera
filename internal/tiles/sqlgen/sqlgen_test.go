@@ -1,6 +1,7 @@
 package sqlgen
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -140,6 +141,29 @@ func TestPlanGuardsEveryUpdate(t *testing.T) {
 	}
 }
 
+func TestPlanGuardsBrowseExpressionExactly(t *testing.T) {
+	d := pg
+	d.Exact = func(c string) string { return c + ` COLLATE "C"` }
+	d.Column = func(f tile.Field) string {
+		if f.Name == "grp" {
+			return `CAST("grp" AS text)`
+		}
+		return d.Quote(f.Name)
+	}
+	plan, err := d.Plan(table, layout, tile.ChangeSet{Changes: []tile.Change{{
+		Key: []tile.Value{tile.Text("7")},
+		Old: map[string]tile.Value{"grp": tile.Text("1.5"), "label": tile.Text("old")},
+		Set: map[string]tile.Value{"grp": tile.Text("2.5"), "label": tile.Text("new")},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `UPDATE "s"."t" SET "grp" = $1, "label" = $2 WHERE "id" = $3 AND CAST("grp" AS text) COLLATE "C" = $4 AND "label"::text COLLATE "C" = $5`
+	if got := plan.Steps[0].Request.Text; got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
 func TestPlanRefuses(t *testing.T) {
 	key := []tile.Value{tile.Text("7")}
 	set := map[string]tile.Value{"label": tile.Text("x")}
@@ -152,5 +176,10 @@ func TestPlanRefuses(t *testing.T) {
 	unknown := map[string]tile.Value{"nope": tile.Text("y")}
 	if _, err := pg.Plan(table, layout, tile.ChangeSet{Changes: []tile.Change{{Key: key, Set: unknown, Old: unknown}}}); err == nil {
 		t.Fatal("unknown field")
+	}
+	gen := tile.Layout{Fields: append(slices.Clone(layout.Fields), tile.Field{Name: "g", Generated: true}), Key: layout.Key}
+	computed := map[string]tile.Value{"g": tile.Text("1")}
+	if _, err := pg.Plan(table, gen, tile.ChangeSet{Changes: []tile.Change{{Key: key, Set: computed, Old: computed}}}); err == nil || !strings.Contains(err.Error(), `"g" is generated`) {
+		t.Fatalf("generated field: %v", err)
 	}
 }

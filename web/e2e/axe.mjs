@@ -110,7 +110,13 @@ for (const theme of ['light', 'dark']) {
 		await page.keyboard.press('Enter');
 		await page.locator('.td.pending').waitFor();
 	});
+	await screen('close confirmation', async () => {
+		await page.locator('.tab.on .close').click();
+		await page.getByRole('dialog').waitFor();
+	});
 	await screen('table menu', async () => {
+		await page.keyboard.press('Escape');
+		await page.getByRole('dialog').waitFor({ state: 'detached' });
 		await page.locator('button.label', { hasText: 'orders' }).first().click({ button: 'right' });
 		await page.getByRole('menu').waitFor();
 	});

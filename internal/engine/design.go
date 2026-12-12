@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/arunksoman/tessera/tile"
@@ -91,7 +92,38 @@ const (
 // Load adds records read from next until it returns io.EOF, in batches on one session. Every
 // batch passes the gate. Where the tile's plan is atomic, all records go in one transaction,
 // so a failure adds none. It returns how many records were added.
+//
+// Once a batch reaches the server, the import is one history and audit entry, with the number
+// of records added and any error, rather than one per batch, which would push the user's own
+// statements out of history. A plan that runs in one transaction is recorded before it
+// commits, so if the entry cannot be written nothing is added, as for any audited write.
 func (c *Conn) Load(ctx context.Context, ref tile.ObjectRef, fields []string, next func() ([]tile.Value, error), opt RunOptions) (int64, error) {
+	start := time.Now()
+	names := make([]string, len(ref.Path))
+	for i, s := range ref.Path {
+		names[i] = s.Name
+	}
+	recorded := false
+	record := func(n int64, err error) error {
+		text := fmt.Sprintf("-- import into %s (%s): %d records added", strings.Join(names, "."), strings.Join(fields, ", "), n)
+		recErr := c.record(c.conn.Language(), text, tile.Classification{}, start, 0, n, err)
+		recorded = recErr == nil
+		return recErr
+	}
+	ran := false
+	n, err := c.load(ctx, ref, fields, next, opt, &ran, record)
+	if !ran || recorded {
+		return n, err
+	}
+	if recErr := record(n, err); recErr != nil {
+		err = errors.Join(err, fmt.Errorf("the import ended, but recording it failed: %w", recErr))
+	}
+	return n, err
+}
+
+// load records the import itself only before committing a plan that runs in one
+// transaction; Load records every other ending.
+func (c *Conn) load(ctx context.Context, ref tile.ObjectRef, fields []string, next func() ([]tile.Value, error), opt RunOptions, ran *bool, record func(int64, error) error) (int64, error) {
 	l, ok := c.conn.(tile.Loader)
 	if !ok {
 		return 0, ErrUnsupported
@@ -105,7 +137,9 @@ func (c *Conn) Load(ctx context.Context, ref tile.ObjectRef, fields []string, ne
 		sess  tile.Session
 		first tile.Plan
 		total int64
-		rows  = make([][]tile.Value, 0, batch)
+		// partial is set when the server ran a batch and it failed.
+		partial bool
+		rows    = make([][]tile.Value, 0, batch)
 	)
 	control := func(ctx context.Context, req tile.Request) error {
 		if req.Text == "" || sess == nil {
@@ -138,17 +172,16 @@ func (c *Conn) Load(ctx context.Context, ref tile.ObjectRef, fields []string, ne
 				return err
 			}
 		}
-		for i, st := range p.Steps {
-			start := time.Now()
-			n, affected, err := execute(ctx, sess, st.Request, func(int, tile.Frame) error { return nil }, 0, nil)
+		for _, st := range p.Steps {
+			*ran = true
+			_, affected, err := execute(ctx, sess, st.Request, func(int, tile.Frame) error { return nil }, 0, nil)
 			if err == nil && st.ExpectRows >= 0 && affected != st.ExpectRows {
 				err = fmt.Errorf("%w: a batch added %d records, want %d", ErrConflict, affected, st.ExpectRows)
 			}
-			// The text has placeholders, so no loaded value reaches history or audit.
-			if recErr := c.record(lang.Redact(st.Request.Text), classes[i], start, n, affected, err); recErr != nil && err == nil {
-				err = fmt.Errorf("recording statement: %w", recErr)
-			}
 			if err != nil {
+				// A server may keep the records of a refused batch before the bad one, as
+				// MySQL does on a table without transactions.
+				partial = true
 				return err
 			}
 		}
@@ -158,13 +191,23 @@ func (c *Conn) Load(ctx context.Context, ref tile.ObjectRef, fields []string, ne
 	}
 	fail := func(cause error) (int64, error) {
 		if sess == nil {
-			return 0, cause
+			return 0, fmt.Errorf("%w; nothing was added", cause)
 		}
 		defer sess.Close()
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if first.Atomicity == tile.AtomicAll {
 			total = 0
+		}
+		switch {
+		case first.Atomicity == tile.AtomicAll || total == 0 && !partial:
+			cause = fmt.Errorf("%w; nothing was added", cause)
+		case total == 0:
+			cause = fmt.Errorf("%w; some records of the failing batch may have been added and stay", cause)
+		case partial:
+			cause = fmt.Errorf("%w; at least the %d records before the failing batch were added and stay, and some of that batch may too", cause, total)
+		default:
+			cause = fmt.Errorf("%w; the %d records before it were added and stay", cause, total)
 		}
 		return total, errors.Join(cause, control(rctx, first.Rollback))
 	}
@@ -193,8 +236,18 @@ func (c *Conn) Load(ctx context.Context, ref tile.ObjectRef, fields []string, ne
 		return 0, nil
 	}
 	defer sess.Close()
+	if first.Atomicity == tile.AtomicAll {
+		if err := record(total, nil); err != nil {
+			return fail(fmt.Errorf("recording the import: %w", err))
+		}
+	}
 	if err := control(ctx, first.Commit); err != nil {
-		return fail(err)
+		n, err := fail(err)
+		// The entry already written says the records were added; a second one says they were not.
+		if recErr := record(n, err); recErr != nil {
+			err = errors.Join(err, fmt.Errorf("recording the failed commit: %w", recErr))
+		}
+		return n, err
 	}
 	return total, nil
 }
@@ -229,7 +282,7 @@ func (c *Conn) ExportStatement(ctx context.Context, stmt string, sink func(tile.
 	}
 	defer sess.Close()
 	rows, affected, err := execute(ctx, sess, tile.Request{Text: stmt}, func(_ int, f tile.Frame) error { return sink(f) }, 0, nil)
-	if recErr := c.record(lang.Redact(stmt), lang.Classify(stmt), start, rows, affected, err); recErr != nil && err == nil {
+	if recErr := c.record(lang, stmt, lang.Classify(stmt), start, rows, affected, err); recErr != nil && err == nil {
 		err = fmt.Errorf("recording statement: %w", recErr)
 	}
 	return err

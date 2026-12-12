@@ -45,6 +45,7 @@ tess query -c scratch "SELECT 42"
 - Extensions never install or load on their own, and community extensions are off. Load one yourself with `LOAD`.
 - DuckDB opens a file once per process with one set of settings, so two profiles for the same file need the same `external` choice.
 - A read-only profile is enforced by DuckDB as well as by tess's safety gate: every statement runs in a read-only transaction, in which DuckDB refuses to write to any database. `COPY ... TO` writes a file rather than a database, so with `external` on only the gate stops it.
+- History and audit never store the password in an `ATTACH` connection string, such as `ATTACH 'host=db password=...' AS pg (TYPE postgres)`, nor any value of a `CREATE SECRET`. Prefer `CREATE SECRET` with a `TEMPORARY` scope for credentials, since a `PERSISTENT` secret is written unencrypted to DuckDB's own directory.
 - On a `tess serve` that limits files, `external` is refused and the file must be in `--file-dir`. See [Run tess serve on a server](/guides/deploy/).
 
 ## What works

@@ -266,24 +266,17 @@ func (f *connForm) save(m *Model) tea.Cmd {
 	e := m.e
 	editing := f.editing
 	return func() tea.Msg {
-		st := e.Store()
-		if err := st.SaveProfile(p); err != nil {
+		typed := map[string][]byte{}
+		for name, value := range secrets {
+			typed[name] = []byte(value)
+		}
+		// A new or renamed profile never takes another's name: the engine refuses it, and the
+		// form stays open with the reason.
+		if err := e.SaveProfile(p, store.SaveOptions{From: editing}, typed); err != nil {
 			return formSavedMsg{form: f, err: err}
 		}
-		for name, value := range secrets {
-			if err := e.SetSecret(p.Name, name, []byte(value)); err != nil {
-				return formSavedMsg{form: f, err: err}
-			}
-		}
 		if editing != "" && editing != p.Name {
-			for _, fl := range f.fields {
-				if _, typed := secrets[fl.spec.Name]; fl.spec.Type == "secret" && !typed {
-					if err := e.MoveSecret(editing, p.Name, fl.spec.Name); err != nil {
-						return formSavedMsg{form: f, err: err}
-					}
-				}
-			}
-			st.DeleteProfile(editing)
+			m.mgr.Forget(editing)
 		}
 		m.mgr.Forget(p.Name)
 		// Connecting now means a mistake shows here, while the form is still open.

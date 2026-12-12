@@ -55,6 +55,7 @@ type console struct {
 	conn    *engine.Conn
 	release func()
 	last    time.Time
+	closed  bool // a request that found it before it was closed must not use it
 }
 
 type pendingPlan struct {
@@ -80,6 +81,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/conns/{name}/value", s.value)
 	mux.HandleFunc("GET /api/conns/{name}/value", s.valueDownload)
 	mux.HandleFunc("POST /api/conns/{name}/exec", s.exec)
+	mux.HandleFunc("GET /api/conns/{name}/tabs/{tab}", s.tabState)
 	mux.HandleFunc("DELETE /api/conns/{name}/tabs/{tab}", s.closeTab)
 	mux.HandleFunc("POST /api/conns/{name}/plan", s.plan)
 	mux.HandleFunc("POST /api/conns/{name}/apply", s.apply)
@@ -135,6 +137,7 @@ func (a *api) sweep(now time.Time) {
 }
 
 func (c *console) close() {
+	c.closed = true
 	c.k.Close()
 	c.release()
 }
@@ -240,6 +243,9 @@ type tileJSON struct {
 	// Version and Stability are a plugin's; built-in tiles have neither.
 	Version   string `json:"version,omitempty"`
 	Stability string `json:"stability,omitempty"`
+	// SameServer names the settings that can change while a saved secret is kept, so the
+	// form can say when one must be typed again. Changing any other asks for it.
+	SameServer []string `json:"sameServer"`
 }
 
 type formFieldJSON struct {
@@ -255,7 +261,8 @@ func (s *Server) tiles(w http.ResponseWriter, r *http.Request) {
 	out := []tileJSON{}
 	for _, t := range s.api.e.Tiles() {
 		m := t.Manifest()
-		tj := tileJSON{ID: m.ID, Name: m.Name, Style: m.Style, Form: []formFieldJSON{}, Version: m.Version, Stability: m.Stability}
+		tj := tileJSON{ID: m.ID, Name: m.Name, Style: m.Style, Form: []formFieldJSON{}, Version: m.Version, Stability: m.Stability,
+			SameServer: engine.SameServerKeys()}
 		for _, f := range m.ConnForm.Fields {
 			tj.Form = append(tj.Form, formFieldJSON{f.Name, f.Label, f.Type, f.Required, f.Options, f.Default})
 		}
@@ -407,38 +414,25 @@ func (s *Server) saveProfile(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	st := a.e.Store()
 	if in.From != "" && in.From != name {
-		if _, err := st.Profile(in.From); err != nil {
+		if _, err := a.e.Store().Profile(in.From); err != nil {
 			fail(w, badf("cannot rename: %v", err))
 			return
 		}
 	}
-	if err := st.SaveProfile(p); err != nil {
+	secrets := map[string][]byte{}
+	for k, v := range in.Secrets {
+		if v != "" { // empty keeps the saved secret, where the engine allows it
+			secrets[k] = []byte(v)
+		}
+	}
+	// A new or renamed profile never takes another's name: the engine refuses it.
+	if err := a.e.SaveProfile(p, store.SaveOptions{From: in.From}, secrets); err != nil {
 		fail(w, badRequest{err})
 		return
 	}
-	for k, v := range in.Secrets {
-		if v == "" {
-			continue // empty keeps the saved secret
-		}
-		if err := a.e.SetSecret(name, k, []byte(v)); err != nil {
-			fail(w, err)
-			return
-		}
-	}
 	if in.From != "" && in.From != name {
-		t, _ := a.e.Tile(p.Tile)
-		for _, f := range t.Manifest().ConnForm.Fields {
-			if _, typed := in.Secrets[f.Name]; f.Type == "secret" && (!typed || in.Secrets[f.Name] == "") {
-				if err := a.e.MoveSecret(in.From, name, f.Name); err != nil {
-					fail(w, err)
-					return
-				}
-			}
-		}
 		a.forget(in.From)
-		st.DeleteProfile(in.From)
 	}
 	a.forget(name)
 
@@ -476,22 +470,14 @@ func (a *api) forget(profile string) {
 func (s *Server) deleteProfile(w http.ResponseWriter, r *http.Request) {
 	a := s.api
 	name := r.PathValue("name")
-	p, err := a.e.Store().Profile(name)
-	if err != nil {
+	if _, err := a.e.Store().Profile(name); err != nil {
 		fail(w, fmt.Errorf("%w: %q", errNoProfile, name))
 		return
 	}
 	a.forget(name)
-	if err := a.e.Store().DeleteProfile(name); err != nil {
+	if err := a.e.DeleteProfile(name); err != nil {
 		fail(w, err)
 		return
-	}
-	if t, ok := a.e.Tile(p.Tile); ok {
-		for _, f := range t.Manifest().ConnForm.Fields {
-			if f.Type == "secret" {
-				a.e.DeleteSecret(name, f.Name)
-			}
-		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -720,7 +706,15 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 				return engine.ErrStop
 			}
 		case f.Schema != nil:
-			out.Fields = encodeFields(f.Schema.Fields)
+			// A tile may select a column as text to keep the server's form of it, such as a
+			// float, so the layout's kind, when it has one, says how to show and edit it.
+			fs := slices.Clone(f.Schema.Fields)
+			for i := range fs {
+				if k, ok := kindOf(l, fs[i].Name); ok && k != tile.KindNull {
+					fs[i].Kind = k
+				}
+			}
+			out.Fields = encodeFields(fs)
 		case f.Batch != nil:
 			add(f.Batch)
 		case f.Done != nil:
@@ -819,6 +813,28 @@ func (a *api) console(r *http.Request, tab string) (*console, error) {
 	return c, nil
 }
 
+// tabState says whether the tab has a transaction open. After a cancel, whose response is lost, it
+// waits for the cancelled script to stop.
+func (s *Server) tabState(w http.ResponseWriter, r *http.Request) {
+	a := s.api
+	a.mu.Lock()
+	c := a.consoles[sessionOf(r)+"\x00"+r.PathValue("name")+"\x00"+r.PathValue("tab")]
+	a.mu.Unlock()
+	inTx := false
+	if c != nil {
+		for !c.mu.TryLock() {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+		inTx = c.k.InTx()
+		c.mu.Unlock()
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"inTx": inTx})
+}
+
 func (s *Server) closeTab(w http.ResponseWriter, r *http.Request) {
 	a := s.api
 	key := sessionOf(r) + "\x00" + r.PathValue("name") + "\x00" + r.PathValue("tab")
@@ -864,6 +880,8 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 		Tab     string   `json:"tab"`
 		SQL     string   `json:"sql"`
 		Confirm []string `json:"confirm"`
+		// Begin, if set, opens a transaction first when the tab has none, for manual commit.
+		Begin string `json:"begin"`
 		// Budget, if set, is the bytes the browser still has room for across its tabs.
 		Budget int `json:"budget"`
 	}
@@ -884,6 +902,10 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.mu.Unlock()
+	if c.closed {
+		writeError(w, http.StatusConflict, "busy", "this tab was closed")
+		return
+	}
 	c.last = time.Now()
 	defer func() { c.last = time.Now() }()
 
@@ -919,7 +941,7 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 	}
 	budget, at := engine.NewBudget(s.maxRows, maxBytes), -1
 	confirm := func(p engine.Prompt) bool { return slices.Contains(in.Confirm, p.Statement) }
-	err = c.k.Run(r.Context(), in.SQL, engine.RunOptions{Confirm: confirm, Preview: true, OnStop: func(stmt int, finishing bool) {
+	err = c.k.Run(r.Context(), in.SQL, engine.RunOptions{Confirm: confirm, Preview: true, Begin: in.Begin, OnStop: func(stmt int, finishing bool) {
 		send(execEventJSON{T: "truncated", Stmt: stmt, Affected: int64(budget.Rows()), Finishing: finishing})
 	}}, func(stmt int, f tile.Frame) error {
 		at = stmt

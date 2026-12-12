@@ -127,8 +127,8 @@ async function check(page, name, step) {
     await page.keyboard.press('Control+Enter');
     await pane.locator('.td.cut').waitFor({ timeout: 10000 });
     await pane.getByRole('button', { name: /^Export result/ }).click();
-    if (!(await page.getByRole('menuitem', { name: /^CSV/ }).isDisabled())) throw new Error('a file of previews can be saved');
-    const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('menuitem', { name: 'All rows as CSV' }).click()]);
+    if (!(await page.getByRole('menuitem', { name: /^CSV( |$)/ }).isDisabled())) throw new Error('a file of previews can be saved');
+    const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('menuitem', { name: /^All rows as CSV( |$)/ }).click()]);
     if (readFileSync(await file.path(), 'utf8').trim().replace(/\s+/, ',') !== `body,${'0'.repeat(6_000_000)}`) throw new Error('the export is not whole');
     await pane.locator('.td.cut').click();
     await page.keyboard.press('Control+c');

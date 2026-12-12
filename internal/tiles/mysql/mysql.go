@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -196,6 +197,23 @@ type conn struct {
 	schema string
 }
 
+// atomicity is how a plan on ref runs: in one transaction only where its engine has them,
+// which MyISAM, Aria, and MEMORY do not. It reads the engine at each plan, since ALTER TABLE
+// can change it at any time; a view, or an engine that cannot be read, counts as without.
+func (c *conn) atomicity(ref tile.ObjectRef) tile.Atomicity {
+	if len(ref.Path) != 2 {
+		return tile.AtomicPerItem
+	}
+	// Plans take no context, so the read has its own bound.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var tx string
+	if err := c.db.QueryRowContext(ctx, txSQL, ref.Path[0].Name, ref.Path[1].Name).Scan(&tx); err != nil || tx != "YES" {
+		return tile.AtomicPerItem
+	}
+	return tile.AtomicAll
+}
+
 func (c *conn) Capabilities() tile.Capabilities {
 	on := tile.CapInfo{Supported: true}
 	return tile.Capabilities{
@@ -238,6 +256,9 @@ type session struct {
 	c  *conn
 	sc *sql.Conn
 	id int64
+	// stale means the last statement did not end well, so the driver's copy of the server status,
+	// which errors do not carry, may be old.
+	stale bool
 }
 
 // Close discards the connection rather than resetting it. The driver's reset only checks that the
@@ -258,6 +279,38 @@ func (s *session) Close() error {
 	return nil
 }
 
+// InTx reads the status flags the server sends with every result.
+func (s *session) InTx(ctx context.Context) (bool, error) {
+	if s.sc == nil {
+		return false, errors.New("mysql: session closed")
+	}
+	if s.stale {
+		if err := s.sc.PingContext(ctx); err != nil { // its answer carries the flags
+			return false, err
+		}
+		s.stale = false
+	}
+	in := false
+	err := s.sc.Raw(func(dc any) (err error) {
+		in, err = inTrans(dc)
+		return err
+	})
+	return in, err
+}
+
+// inTrans reads SERVER_STATUS_IN_TRANS from the driver connection, which does not export it. MySQL
+// has no statement that says so without extra privileges. If a driver update moves the field, the
+// engine falls back to the statement's classification, and TxState in the conformance suite fails.
+func inTrans(dc any) (bool, error) {
+	v := reflect.Indirect(reflect.ValueOf(dc))
+	if v.Kind() == reflect.Struct {
+		if f := v.FieldByName("status"); f.IsValid() && f.Kind() == reflect.Uint16 {
+			return f.Uint()&1 != 0, nil
+		}
+	}
+	return false, errors.New("mysql: the driver does not say whether a transaction is open")
+}
+
 // kill stops the statement on a second connection. Cancelling a driver context only closes
 // the socket, and the server keeps working until it next writes to it.
 func (s *session) kill() {
@@ -275,6 +328,7 @@ func (s *session) Execute(ctx context.Context, req tile.Request) (tile.ResultStr
 			args[i] = a.Raw
 		}
 	}
+	s.stale = true
 	st := &stream{s: s, ctx: ctx}
 	// The driver gets a background context on purpose: its own cancel would drop the connection.
 	st.stopWatch = context.AfterFunc(ctx, func() {
@@ -383,6 +437,7 @@ func (st *stream) done() (tile.Frame, error) {
 	if closeErr != nil {
 		return tile.Frame{}, st.mapErr(closeErr)
 	}
+	st.s.stale = false
 	sum := &tile.ResultSummary{}
 	// database/sql hides affected rows behind Exec, so ask the server on the same connection.
 	if st.fields == nil {
@@ -409,6 +464,15 @@ func (st *stream) Close() error {
 	return err
 }
 
+// columnKind is the kind of a column from its COLUMN_TYPE, such as "bigint unsigned".
+func columnKind(columnType string) tile.ValueKind {
+	t := strings.ToUpper(columnType)
+	if i := strings.IndexAny(t, "( "); i >= 0 {
+		t = t[:i]
+	}
+	return kindOf(t)
+}
+
 func kindOf(dbType string) tile.ValueKind {
 	t := strings.TrimPrefix(dbType, "UNSIGNED ")
 	switch t {
@@ -420,7 +484,9 @@ func kindOf(dbType string) tile.ValueKind {
 		return tile.KindFloat
 	case "VARCHAR", "CHAR", "TEXT", "TINYTEXT", "MEDIUMTEXT", "LONGTEXT", "ENUM", "SET":
 		return tile.KindText
-	case "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY", "BIT", "GEOMETRY":
+	case "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BINARY", "VARBINARY", "BIT", "GEOMETRY",
+		// Results say GEOMETRY for every spatial column, but layouts name the subtype.
+		"POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON", "GEOMETRYCOLLECTION", "GEOMCOLLECTION":
 		return tile.KindBytes
 	case "DATE", "TIME", "DATETIME", "TIMESTAMP":
 		return tile.KindTime
@@ -455,6 +521,12 @@ const (
 		WHERE TABLE_SCHEMA = ? AND TABLE_NAME > ?
 		ORDER BY TABLE_NAME LIMIT ?`
 	columnsSQL = `SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT
+		FROM information_schema.COLUMNS
+		WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+		ORDER BY ORDINAL_POSITION`
+	// EXTRA says STORED GENERATED or VIRTUAL GENERATED for a generated column, and
+	// DEFAULT_GENERATED for a default that is an expression.
+	layoutSQL = `SELECT COLUMN_NAME, COLUMN_TYPE, EXTRA LIKE '% GENERATED'
 		FROM information_schema.COLUMNS
 		WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
 		ORDER BY ORDINAL_POSITION`
@@ -575,16 +647,32 @@ func (s *session) Ping(ctx context.Context) error {
 }
 
 var dialect = sqlgen.Dialect{
-	Quote:  func(s string) string { return "`" + strings.ReplaceAll(s, "`", "``") + "`" },
-	Mark:   func(int) string { return "?" },
-	Text:   func(c string) string { return "CAST(" + c + " AS CHAR)" },
-	Like:   "LIKE",
+	Quote: func(s string) string { return "`" + strings.ReplaceAll(s, "`", "``") + "`" },
+	Mark:  func(int) string { return "?" },
+	Text:  func(c string) string { return "CAST(" + c + " AS CHAR)" },
+	// Against a binary string, the bound text compares as bytes too.
+	Exact: func(c string) string { return "CAST(" + c + " AS BINARY)" },
+	Like:  "LIKE",
+	// The driver prints floats one way over the text protocol and another over the binary one,
+	// and the server shows FLOAT to six digits, which pages and guards cannot read back. So
+	// browsing reads them as the server's text for the exact double.
+	Column: func(f tile.Field) string {
+		q := "`" + strings.ReplaceAll(f.Name, "`", "``") + "`"
+		if t := strings.ToLower(f.NativeType); strings.HasPrefix(t, "float") || strings.HasPrefix(t, "double") {
+			return "CAST(CAST(" + q + " AS DOUBLE) AS CHAR)"
+		}
+		return q
+	},
 	Begin:  "START TRANSACTION",
 	Family: sqlgen.FamilyMySQL,
 }
 
 const (
 	estimateSQL = `SELECT TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?`
+	// A view has no engine, so it has no ENGINES row.
+	txSQL = `SELECT e.TRANSACTIONS
+		FROM information_schema.TABLES t JOIN information_schema.ENGINES e ON e.ENGINE = t.ENGINE
+		WHERE t.TABLE_SCHEMA = ? AND t.TABLE_NAME = ?`
 	// Index columns, primary key first, with whether each is NOT NULL.
 	keysSQL = `SELECT s.INDEX_NAME, s.COLUMN_NAME, c.IS_NULLABLE
 		FROM information_schema.STATISTICS s
@@ -600,7 +688,7 @@ func (c *conn) Layout(ctx context.Context, ref tile.ObjectRef) (tile.Layout, err
 	}
 	schema, name := ref.Path[0].Name, ref.Path[1].Name
 	t := tree{c}
-	cols, err := t.section(ctx, "", columnsSQL, schema, name)
+	cols, err := t.section(ctx, "", layoutSQL, schema, name)
 	if err != nil {
 		return tile.Layout{}, err
 	}
@@ -609,7 +697,7 @@ func (c *conn) Layout(ctx context.Context, ref tile.ObjectRef) (tile.Layout, err
 	}
 	l := tile.Layout{Estimate: -1}
 	for _, r := range cols.Rows {
-		l.Fields = append(l.Fields, tile.Field{Name: string(r[0].Raw), NativeType: string(r[1].Raw)})
+		l.Fields = append(l.Fields, tile.Field{Name: string(r[0].Raw), NativeType: string(r[1].Raw), Kind: columnKind(string(r[1].Raw)), Generated: string(r[2].Raw) == "1"})
 	}
 	keys, err := t.section(ctx, "", keysSQL, schema, name)
 	if err != nil {
@@ -660,7 +748,9 @@ func (c *conn) BrowseRequest(ref tile.ObjectRef, l tile.Layout, q tile.BrowseQue
 }
 
 func (c *conn) Plan(ref tile.ObjectRef, l tile.Layout, cs tile.ChangeSet) (tile.Plan, error) {
-	return dialect.Plan(ref, l, cs)
+	p, err := dialect.Plan(ref, l, cs)
+	p.Atomicity = c.atomicity(ref)
+	return p, err
 }
 
 func (c *conn) ExplainRequest(stmt string, format tile.ExplainFormat) tile.Request {

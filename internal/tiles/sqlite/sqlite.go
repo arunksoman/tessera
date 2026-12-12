@@ -182,6 +182,22 @@ func (s *session) Ping(ctx context.Context) error {
 	return s.sc.PingContext(ctx)
 }
 
+// InTx asks by opening a transaction, which SQLite refuses inside another. The driver keeps
+// SQLite's autocommit flag to itself. A plain BEGIN takes no lock.
+func (s *session) InTx(ctx context.Context) (bool, error) {
+	if s.sc == nil {
+		return false, errors.New("sqlite: session closed")
+	}
+	if _, err := s.sc.ExecContext(ctx, "BEGIN"); err != nil {
+		if strings.Contains(err.Error(), "within a transaction") {
+			return true, nil
+		}
+		return false, err
+	}
+	_, err := s.sc.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+	return false, err
+}
+
 // bind passes values as text, so SQLite's column affinity converts them as it would a literal,
 // and a guard comparing a column's text matches. Only bytes stay blobs.
 func bind(vs []tile.Value) []any {
@@ -431,12 +447,18 @@ var dialect = sqlgen.Dialect{
 	Quote:  quote,
 	Mark:   func(int) string { return "?" },
 	Text:   func(c string) string { return "CAST(" + c + " AS TEXT)" },
+	Exact:  func(c string) string { return c + " COLLATE BINARY" },
 	Like:   "LIKE", // case-insensitive for ASCII
 	Escape: ` ESCAPE '\'`,
+	// The driver parses DATE, DATETIME, and TIMESTAMP text into times, and prints a real 3.0
+	// as 3, so browsing reads those columns as SQLite's own text.
 	Column: func(f tile.Field) string {
 		switch strings.ToUpper(f.NativeType) {
 		case "DATE", "DATETIME", "TIMESTAMP":
-			return "CAST(" + quote(f.Name) + " AS TEXT) AS " + quote(f.Name)
+			return "CAST(" + quote(f.Name) + " AS TEXT)"
+		}
+		if kindOf(f.NativeType) == tile.KindFloat {
+			return "CAST(" + quote(f.Name) + " AS TEXT)"
 		}
 		return quote(f.Name)
 	},
@@ -664,7 +686,9 @@ func (c *conn) Layout(ctx context.Context, ref tile.ObjectRef) (tile.Layout, err
 	}
 	l := tile.Layout{Estimate: -1}
 	for _, r := range cols {
-		l.Fields = append(l.Fields, tile.Field{Name: r[0].String, NativeType: r[1].String, Kind: kindOf(r[1].String)})
+		// hidden is 2 for a virtual generated column and 3 for a stored one.
+		gen := r[5].String == "2" || r[5].String == "3"
+		l.Fields = append(l.Fields, tile.Field{Name: r[0].String, NativeType: r[1].String, Kind: kindOf(r[1].String), Generated: gen})
 	}
 	// A primary key identifies a record even where SQLite lets its columns hold NULL: a guard
 	// on a NULL key matches nothing, which is reported as a conflict.

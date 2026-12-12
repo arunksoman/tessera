@@ -583,3 +583,79 @@ func TestLoaderAcrossProcessBoundary(t *testing.T) {
 		t.Fatalf("script = %q, %v", s, err)
 	}
 }
+
+type txTile struct {
+	fakeTile
+	pinger, tx bool
+}
+
+func (t *txTile) Open(ctx context.Context, cfg tile.ConnConfig, env tile.Env) (tile.Conn, error) {
+	c, err := t.fakeTile.Open(ctx, cfg, env)
+	if err != nil {
+		return nil, err
+	}
+	return txConn{c.(*fakeConn), t}, nil
+}
+
+type txConn struct {
+	*fakeConn
+	t *txTile
+}
+
+type pingOnly struct{}
+
+func (pingOnly) Ping(context.Context) error { return nil }
+
+type txOnly struct{}
+
+func (txOnly) InTx(context.Context) (bool, error) { return true, nil }
+
+func (c txConn) Session(context.Context, tile.SessionOptions) (tile.Session, error) {
+	s := struct{ tile.Session }{&fakeSession{c: c.fakeConn}}
+	switch {
+	case c.t.pinger && c.t.tx:
+		return struct {
+			tile.Session
+			pingOnly
+			txOnly
+		}{Session: s}, nil
+	case c.t.pinger:
+		return struct {
+			tile.Session
+			pingOnly
+		}{Session: s}, nil
+	case c.t.tx:
+		return struct {
+			tile.Session
+			txOnly
+		}{Session: s}, nil
+	}
+	return s, nil
+}
+
+func TestSessionFacetCombinations(t *testing.T) {
+	for _, pinger := range []bool{false, true} {
+		for _, tx := range []bool{false, true} {
+			c, _ := pairTile(t, &txTile{pinger: pinger, tx: tx})
+			s, err := open(t, c).Session(context.Background(), tile.SessionOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, hasPing := s.(tile.Pinger)
+			r, hasTx := s.(tile.TxReporter)
+			if hasPing != pinger || hasTx != tx {
+				t.Fatalf("pinger %v tx %v came across as %v %v", pinger, tx, hasPing, hasTx)
+			}
+			if pinger {
+				if err := p.Ping(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tx {
+				if in, err := r.InTx(context.Background()); err != nil || !in {
+					t.Fatalf("in = %v, err = %v", in, err)
+				}
+			}
+		}
+	}
+}

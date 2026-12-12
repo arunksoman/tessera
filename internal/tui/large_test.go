@@ -26,7 +26,7 @@ func TestLargeValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SaveProfile(store.Profile{Name: "dev", Tile: "sqlite", Values: map[string]string{"path": filepath.Join(dir, "x.db"), "create": "true"}}); err != nil {
+	if err := st.SaveProfile(store.Profile{Name: "dev", Tile: "sqlite", Values: map[string]string{"path": filepath.Join(dir, "x.db"), "create": "true"}}, store.SaveOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	e := engine.New(st, vault, "tester", sqlite.Tile{})

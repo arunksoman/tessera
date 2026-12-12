@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,10 +23,13 @@ func (fakeConn) BrowseRequest(_ tile.ObjectRef, _ tile.Layout, q tile.BrowseQuer
 	return tile.Request{Text: "SELECT page"}, nil
 }
 
-func (fakeConn) Plan(_ tile.ObjectRef, _ tile.Layout, cs tile.ChangeSet) (tile.Plan, error) {
+func (c fakeConn) Plan(_ tile.ObjectRef, _ tile.Layout, cs tile.ChangeSet) (tile.Plan, error) {
 	p := tile.Plan{Begin: tile.Request{Text: "BEGIN"}, Commit: tile.Request{Text: "COMMIT"}, Rollback: tile.Request{Text: "ROLLBACK"}}
-	for range cs.Changes {
-		p.Steps = append(p.Steps, tile.PlanStep{Request: tile.Request{Text: "UPDATE t SET a = 1 WHERE b = 2"}, Preview: "preview", ExpectRows: 1})
+	if c.f.perItem {
+		p.Atomicity = tile.AtomicPerItem
+	}
+	for i := range cs.Changes {
+		p.Steps = append(p.Steps, tile.PlanStep{Request: tile.Request{Text: "UPDATE t SET a = 1 WHERE b = 2 -- " + strconv.Itoa(i+1)}, Preview: "preview", ExpectRows: 1})
 	}
 	return p, nil
 }
@@ -92,6 +97,87 @@ func TestConsoleImplicitCommitOnDDLWithoutTransactionalDDL(t *testing.T) {
 	}
 	if k.InTx() {
 		t.Fatal("a server without transactional DDL commits on CREATE")
+	}
+}
+
+func TestConsoleAsksTheSessionForTransactions(t *testing.T) {
+	fx := setup(t, store.Profile{})
+	in, inErr := false, error(nil)
+	fx.f.inTx = func() (bool, error) { return in, inErr }
+	k := fx.conn.NewConsole()
+	defer k.Close()
+	run := func(text string) error { return k.Run(context.Background(), text, RunOptions{}, discard) }
+
+	in = true // whatever the statement looks like
+	if err := run("SELECT 1"); err != nil || !k.InTx() {
+		t.Fatalf("err = %v, InTx = %v", err, k.InTx())
+	}
+	// A statement that fails can end the transaction, as a deadlock does.
+	in, fx.f.failOn = false, "UPDATE"
+	if err := run("UPDATE t SET a=1 WHERE b=2"); err == nil || k.InTx() {
+		t.Fatalf("err = %v, InTx = %v", err, k.InTx())
+	}
+	// A cancelled run still learns the state.
+	in, fx.f.blockAfterBatch = true, true
+	ctx, cancel := context.WithCancel(context.Background())
+	err := k.Run(ctx, "SELECT 1", RunOptions{}, func(_ int, f tile.Frame) error {
+		if f.Batch != nil {
+			cancel()
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || !k.InTx() {
+		t.Fatalf("err = %v, InTx = %v", err, k.InTx())
+	}
+	// A session that cannot say leaves it to the language.
+	fx.f.blockAfterBatch, inErr = false, errors.New("cannot say")
+	if err := run("ROLLBACK"); err != nil || k.InTx() {
+		t.Fatalf("err = %v, InTx = %v", err, k.InTx())
+	}
+	if err := run("BEGIN"); err != nil || !k.InTx() {
+		t.Fatalf("err = %v, InTx = %v", err, k.InTx())
+	}
+}
+
+func TestConsoleBeginsOnlyOutsideATransaction(t *testing.T) {
+	fx := setup(t, store.Profile{})
+	k := fx.conn.NewConsole()
+	defer k.Close()
+	var stmts []int
+	run := func(text string) error {
+		return k.Run(context.Background(), text, RunOptions{Begin: "BEGIN"}, func(i int, f tile.Frame) error {
+			if f.Done != nil {
+				stmts = append(stmts, i)
+			}
+			return nil
+		})
+	}
+	for _, text := range []string{"SELECT 1", "SELECT 2", "COMMIT", "SELECT 3"} {
+		if err := run(text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Join(fx.f.executed, ";"); got != "BEGIN;SELECT 1;SELECT 2;COMMIT;BEGIN;SELECT 3" {
+		t.Fatal(got)
+	}
+	if !slices.Equal(stmts, []int{0, 0, 0, 0}) {
+		t.Fatalf("the sink saw statements %v, want only the script's own", stmts)
+	}
+
+	// A refused script opens nothing, and Begin cannot run anything else.
+	k2 := fx.conn.NewConsole()
+	defer k2.Close()
+	n := len(fx.f.executed)
+	if err := k2.Run(context.Background(), "DROP TABLE t", RunOptions{Begin: "BEGIN"}, discard); !errors.Is(err, ErrNeedsConfirm) {
+		t.Fatalf("err = %v", err)
+	}
+	for _, bad := range []string{"DROP TABLE t", "BEGIN; DROP TABLE t", "SELECT 1", "COMMIT"} {
+		if err := k2.Run(context.Background(), "SELECT 1", RunOptions{Begin: bad, Confirm: always(true)}, discard); err == nil {
+			t.Fatalf("Begin ran %q", bad)
+		}
+	}
+	if len(fx.f.executed) != n {
+		t.Fatalf("executed %q", fx.f.executed[n:])
 	}
 }
 
@@ -202,7 +288,7 @@ func TestApplyCommitsAndAudits(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(fx.f.executed, "; ")
-	if got != "BEGIN; UPDATE t SET a = 1 WHERE b = 2; COMMIT" {
+	if got != "BEGIN; UPDATE t SET a = 1 WHERE b = 2 -- 1; COMMIT" {
 		t.Fatalf("executed %s", got)
 	}
 	if n, err := fx.s.VerifyAudit(); err != nil || n != 1 {
@@ -231,6 +317,44 @@ func TestApplyStepFailureRollsBack(t *testing.T) {
 	}
 	if last := fx.f.executed[len(fx.f.executed)-1]; last != "ROLLBACK" {
 		t.Fatalf("executed = %q", fx.f.executed)
+	}
+}
+
+// A failure partway through a plan says what it left applied: nothing where the plan is atomic,
+// and the changes before it where each change stands alone.
+func TestApplyFailureSaysWhatWasApplied(t *testing.T) {
+	three := tile.ChangeSet{Changes: []tile.Change{{}, {}, {}}}
+	for _, tc := range []struct {
+		perItem bool
+		failOn  string
+		want    string
+	}{
+		{false, "-- 2", "nothing was applied"},
+		{true, "-- 1", "nothing was applied"},
+		{true, "-- 2", "change 1 was applied and stays"},
+		{true, "-- 3", "changes 1 to 2 were applied and stay"},
+	} {
+		fx := setup(t, store.Profile{})
+		one := int64(1)
+		fx.f.perItem, fx.f.failOn, fx.f.affected = tc.perItem, tc.failOn, &one
+		p, err := fx.conn.PlanChanges(fakeRef, tile.Layout{Key: []string{"n"}}, three)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := fx.conn.Apply(context.Background(), p, RunOptions{}); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("per item %v, failing at %q: err = %v, want %q", tc.perItem, tc.failOn, err, tc.want)
+		}
+	}
+	// A conflict says the same.
+	fx := setup(t, store.Profile{})
+	zero := int64(0)
+	fx.f.perItem, fx.f.affected = true, &zero
+	p, err := fx.conn.PlanChanges(fakeRef, tile.Layout{Key: []string{"n"}}, three)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.conn.Apply(context.Background(), p, RunOptions{}); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "nothing was applied") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
@@ -331,7 +455,7 @@ func TestOpenPrunesHistoryToTheRetentionSetting(t *testing.T) {
 func TestManagerReusesCapsAndClosesIdle(t *testing.T) {
 	fx := setup(t, store.Profile{})
 	for _, name := range []string{"a", "b"} {
-		if err := fx.s.SaveProfile(store.Profile{Name: name, Tile: "fake"}); err != nil {
+		if err := fx.s.SaveProfile(store.Profile{Name: name, Tile: "fake"}, store.SaveOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	}

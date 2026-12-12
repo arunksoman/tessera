@@ -172,7 +172,7 @@ Optional features are separate facets (`Browser`, `Editor`, `Actions`, `Explaine
 
 Two more facets cover table administration ahead of the general `Actions` mechanism. `Designer`, on the `ObjectTree`, describes an object's structure (fields with type, nullability, default, and comment; indexes; relations with their `ON UPDATE` and `ON DELETE` actions; triggers), plans typed `StructureChange` values (rename, truncate, drop, and adding, changing, or dropping a field, index, relation, or trigger) into a `Plan` without side effects, and returns a script that recreates the object. `Loader`, on the `Conn`, plans bulk inserts with bound values and renders records as a script for export. Both cross the plugin protocol behind the `tree_design` and `loader` facet flags. Structure steps set `ExpectRows` to -1, since some stores report rows copied by an `ALTER` and others report none.
 
-Transactions and schema changes are reported by each tile's `Language` through `Classification.Tx` and `Classification.Schema`. The engine never matches verbs, so the same console tracks SQL `BEGIN`/`COMMIT` and Redis `MULTI`/`EXEC`. An analytical database leaves out the `tx.*` capabilities, and front-ends then show no transaction state.
+Transactions and schema changes are reported by each tile's `Language` through `Classification.Tx` and `Classification.Schema`. The engine never matches verbs, so the same console tracks SQL `BEGIN`/`COMMIT` and Redis `MULTI`/`EXEC`. An analytical database leaves out the `tx.*` capabilities, and front-ends then show no transaction state. Statement text cannot tell that a deadlock, a failed `COMMIT`, or `INSERT OR ROLLBACK` ended a transaction, so a session that knows reports its real state through the optional `TxReporter` facet, which the console asks after every statement, and the classification is only the fallback. PostgreSQL has `TxStatus`. MySQL has the status flags, which the driver keeps in an unexported field that the tile reads by reflection, after a ping if the last statement failed. SQLite is asked with a `BEGIN`, which it refuses inside a transaction. DuckDB has `txid_current()`. Manual commit passes the opening statement as `RunOptions.Begin`, and the console runs it only when no transaction is open, because the browser cannot know after a cancel and a second `BEGIN` commits on MySQL.
 
 Browsing pages by key (`After`), by count (`Offset`), or by a server cursor (`Layout.Paging = PagingCursor`, as `SCAN` does). Documents arrive as `ShapeDocument` with each document as one `KindJSON` value, and key-value records as `ShapeKeyValue`, so every front-end can still show them as a table.
 
@@ -535,7 +535,7 @@ Store only the 32-byte master key in the keychain, not whole profiles. `zalando/
 - SBOM (CycloneDX) with each release. Signed SLSA provenance through GitHub attestations, which use Sigstore keyless signing, so no separate `cosign` step is needed.
 - `govulncheck` on each supported `GOOS`, because its analysis depends on the target platform. `osv-scanner` for npm.
 - `npm ci --ignore-scripts`, a committed lockfile, and a dependency allowlist check in CI that fails on any new direct dependency without a justification entry.
-- Fuzz tests for the lexer, wire format, and CSV parser. External security audit before v1.0.
+- Fuzz tests for the lexer, wire format, and CSV parser.
 
 ## 9. Performance strategy
 
@@ -639,6 +639,7 @@ tessera/
 | `github.com/go-sql-driver/mysql` | The standard MySQL driver. TLS, Unix sockets, custom dial, custom auth plugins. | Writing a protocol client |
 | `charm.land/bubbletea/v2`, `charm.land/bubbles/v2`, `charm.land/lipgloss/v2` | Required by the brief. Note the v2 module path and API changes (`KeyPressMsg`, no `AdaptiveColor`). | |
 | `golang.org/x/term` | Reads passwords without echo, and detects a terminal, in the CLI. Maintained by the Go team. | Per-OS console code |
+| `golang.org/x/sys` | `flock` and `LockFileEx`, a lock across processes for `config.toml`, the vault, and the first-use key and salt, so `tess serve` and the CLI never lose each other's changes. Maintained by the Go team, and already required by `x/term` and the SQLite driver. | Lock files made with `O_EXCL`, which a crash leaves behind; calling `kernel32.dll` by hand |
 | `modernc.org/sqlite` | Pure-Go SQLite for state and for the SQLite tile, supporting `CGO_ENABLED=0` on all targets. It is the largest binary contributor, so measure it in M0. | `mattn/go-sqlite3` (cgo); `bbolt` (no query or search for history) |
 | `github.com/zalando/go-keyring` | OS keychain on all three platforms. Small. | Per-OS code |
 | `github.com/BurntSushi/toml` | Human-edited config. No transitive dependencies. | YAML libraries, larger and riskier |
@@ -813,9 +814,9 @@ Every item can change the design, so these run before anything else.
 - Import with streaming; SQL and XLSX export; `pg_dump` and `mysqldump` helpers.
 - Plan tree view, saved queries, command palette, full TUI forms.
 - Single administrator on a server, with a Helm chart. Multi-user (accounts, OIDC, roles, rate limits) comes after 1.0.
-- Kerberos for PostgreSQL. Security audit. Signed releases.
+- Kerberos for PostgreSQL. Signed releases.
 
-**Exit:** v1.0, external audit findings resolved.
+**Exit:** v1.0.
 
 ### Phase 3, NoSQL (about 4 to 6 months)
 

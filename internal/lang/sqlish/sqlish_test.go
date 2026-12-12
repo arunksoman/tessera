@@ -1,9 +1,11 @@
 package sqlish
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/arunksoman/tessera/internal/redact"
 	"github.com/arunksoman/tessera/tile"
 )
 
@@ -25,6 +27,7 @@ func TestSplit(t *testing.T) {
 		{"tagged dollar quote", Postgres, "DO $a$ ; $$ ; $a$; SELECT 2", []string{"DO $a$ ; $$ ; $a$", "SELECT 2"}},
 		{"dollar param is not a quote", Postgres, "SELECT $1; SELECT $2", []string{"SELECT $1", "SELECT $2"}},
 		{"pg E string backslash", Postgres, `SELECT E'a\';b'; SELECT 2`, []string{`SELECT E'a\';b'`, "SELECT 2"}},
+		{"pg unicode string", Postgres, `SELECT U&'a'';b'; SELECT 2`, []string{`SELECT U&'a'';b'`, "SELECT 2"}},
 		{"pg plain string has no backslash escape", Postgres, `SELECT 'a\'; SELECT 2`, []string{`SELECT 'a\'`, "SELECT 2"}},
 		{"pg quoted identifier", Postgres, `SELECT ";"; SELECT 2`, []string{`SELECT ";"`, "SELECT 2"}},
 		{"mysql backslash escape", MySQL, `SELECT 'a\';b'; SELECT 2`, []string{`SELECT 'a\';b'`, "SELECT 2"}},
@@ -102,6 +105,31 @@ func TestClassify(t *testing.T) {
 		{"into outfile", MySQL, "SELECT * FROM t INTO OUTFILE '/x'", "SELECT", tile.RiskWrite, false},
 		{"for update locks", Postgres, "SELECT * FROM t FOR UPDATE", "SELECT", tile.RiskWrite, false},
 		{"grant", MySQL, "GRANT ALL ON *.* TO u", "GRANT", tile.RiskWrite, false},
+		{"setval", Postgres, "SELECT setval('s', 5)", "SELECT", tile.RiskWrite, false},
+		{"nextval in a subquery", Postgres, "SELECT * FROM (SELECT nextval('s')) x", "SELECT", tile.RiskWrite, false},
+		{"schema-qualified setval", Postgres, "SELECT pg_catalog . setval('s', 5)", "SELECT", tile.RiskWrite, false},
+		{"quoted setval", Postgres, `SELECT "setval"('s', 5)`, "SELECT", tile.RiskWrite, false},
+		{"set_config lifts read-only", Postgres, "SELECT set_config('default_transaction_read_only', 'off', false)", "SELECT", tile.RiskWrite, false},
+		{"set_config in a cte", Postgres, "WITH c AS (SELECT SET_CONFIG('a.b', 'x', false)) SELECT * FROM c", "WITH", tile.RiskWrite, false},
+		{"terminate backend", Postgres, "SELECT pg_terminate_backend(42)", "SELECT", tile.RiskWrite, false},
+		{"advisory lock", Postgres, "SELECT pg_advisory_lock(1)", "SELECT", tile.RiskWrite, false},
+		{"large object export", Postgres, "SELECT lo_export(1, '/tmp/x')", "SELECT", tile.RiskWrite, false},
+		{"dblink exec", Postgres, "SELECT dblink_exec('db', 'DELETE FROM t')", "SELECT", tile.RiskWrite, false},
+		{"duckdb nextval", DuckDB, "SELECT nextval('s')", "SELECT", tile.RiskWrite, false},
+		{"mariadb setval", MySQL, "SELECT SETVAL(s, 5)", "SELECT", tile.RiskWrite, false},
+		{"mariadb backtick nextval", MySQL, "SELECT `nextval`(s)", "SELECT", tile.RiskWrite, false},
+		{"mariadb next value for", MySQL, "SELECT NEXT VALUE FOR s", "SELECT", tile.RiskWrite, false},
+		{"mysql get_lock", MySQL, "SELECT GET_LOCK('a', 1)", "SELECT", tile.RiskWrite, false},
+		{"unicode-escaped set_config", Postgres, `SELECT U&"\0073et_config"('default_transaction_read_only', 'off', false)`, "SELECT", tile.RiskWrite, false},
+		{"unicode-escaped name with uescape", Postgres, `SELECT u&"!0073et_config" UESCAPE '!'('a', 'b', false)`, "SELECT", tile.RiskWrite, false},
+		{"unicode-escaped schema-qualified name", DuckDB, `SELECT pg_catalog.U&"\0073etval"('s', 5)`, "SELECT", tile.RiskWrite, false},
+		{"u and a quoted name apart", Postgres, `SELECT u & "flags" FROM t`, "SELECT", tile.RiskNone, true},
+		{"column named nextval", Postgres, "SELECT nextval, setval FROM t", "SELECT", tile.RiskNone, true},
+		{"function name in a string", Postgres, "SELECT 'setval(1)'", "SELECT", tile.RiskNone, true},
+		{"function name in a comment", Postgres, "SELECT 1 /* setval(1) */", "SELECT", tile.RiskNone, true},
+		{"reading functions", Postgres, "SELECT currval('s'), lastval(), current_setting('a'), lo_get(1)", "SELECT", tile.RiskNone, true},
+		{"explain does not call", Postgres, "EXPLAIN SELECT setval('s', 5)", "EXPLAIN", tile.RiskNone, true},
+		{"explain analyze calls", Postgres, "EXPLAIN ANALYZE SELECT setval('s', 5)", "EXPLAIN", tile.RiskWrite, false},
 
 		{"drop", Postgres, "drop table t", "DROP", tile.RiskDestructive, false},
 		{"truncate", MySQL, "TRUNCATE t", "TRUNCATE", tile.RiskDestructive, false},
@@ -174,6 +202,37 @@ func TestRedact(t *testing.T) {
 		{"order by string is untouched", Postgres, "SELECT 'x' FROM t ORDER BY 'y'", "SELECT 'x' FROM t ORDER BY 'y'"},
 		{"column named password untouched", Postgres, "SELECT password FROM t WHERE a = 'keep'", "SELECT password FROM t WHERE a = 'keep'"},
 		{"ordinary statement unchanged", Postgres, "SELECT 'hunter2'", "SELECT 'hunter2'"},
+		{"mysql set password for", MySQL, "SET PASSWORD FOR 'a'@'%' = 'hunter2'", "SET PASSWORD FOR 'a'@'%' = '***'"},
+		{"mysql set password for plain user", MySQL, "SET PASSWORD FOR a = 'hunter2'", "SET PASSWORD FOR a = '***'"},
+		{"mysql replace old password", MySQL, "ALTER USER a IDENTIFIED BY 'new1' REPLACE 'old1'", "ALTER USER a IDENTIFIED BY '***' REPLACE '***'"},
+		{"mysql current password", MySQL, "SET PASSWORD = 'new1' REPLACE 'old1'", "SET PASSWORD = '***' REPLACE '***'"},
+		{"mysql replace statement untouched", MySQL, "REPLACE INTO t VALUES ('keep')", "REPLACE INTO t VALUES ('keep')"},
+		{"mysql replication source", MySQL, "CHANGE REPLICATION SOURCE TO SOURCE_HOST='h', SOURCE_PASSWORD='hunter2'", "CHANGE REPLICATION SOURCE TO SOURCE_HOST='h', SOURCE_PASSWORD='***'"},
+		{"mysql replication master", MySQL, "CHANGE MASTER TO MASTER_PASSWORD = 'hunter2'", "CHANGE MASTER TO MASTER_PASSWORD = '***'"},
+		{"mysql start replica", MySQL, "START REPLICA USER='u' PASSWORD='hunter2'", "START REPLICA USER='u' PASSWORD='***'"},
+		{"mysql double-quoted password", MySQL, `CREATE USER a IDENTIFIED BY "hunter2"`, `CREATE USER a IDENTIFIED BY '***'`},
+		{"pg subscription connection", Postgres, "CREATE SUBSCRIPTION s CONNECTION 'host=h password=hunter2 dbname=d' PUBLICATION p", "CREATE SUBSCRIPTION s CONNECTION '***' PUBLICATION p"},
+		{"pg subscription quoted password", Postgres, "ALTER SUBSCRIPTION s CONNECTION 'host=h password=''hun ter2'''", "ALTER SUBSCRIPTION s CONNECTION '***'"},
+		{"pg dblink_connect", Postgres, "SELECT dblink_connect('c', 'host=h password=hunter2')", "SELECT dblink_connect('c', '***')"},
+		{"pg dblink", Postgres, "SELECT * FROM dblink('host=h password=hunter2', 'SELECT 1') AS t(a int)", "SELECT * FROM dblink('***', 'SELECT 1') AS t(a int)"},
+		{"pg dblink_exec", Postgres, "SELECT dblink_exec('dbname=d password=hunter2', 'DELETE FROM t')", "SELECT dblink_exec('***', 'DELETE FROM t')"},
+		{"pg uri", Postgres, "SELECT dblink_connect('postgresql://u:hunter2@h/d')", "SELECT dblink_connect('***')"},
+		{"pg escape string", Postgres, `SELECT dblink_connect(E'password=hunter2')`, `SELECT dblink_connect('***')`},
+		{"pg dollar string", Postgres, "SELECT dblink_connect($$password=hunter2$$)", "SELECT dblink_connect('***')"},
+		{"pg unicode string password", Postgres, "ALTER ROLE bob PASSWORD U&'secret'", "ALTER ROLE bob PASSWORD '***'"},
+		{"pg lowercase unicode string password", Postgres, "ALTER ROLE bob PASSWORD u&'secret'", "ALTER ROLE bob PASSWORD '***'"},
+		{"pg unicode string with escapes", Postgres, `CREATE ROLE bob PASSWORD U&'s\0065cr''et' LOGIN`, "CREATE ROLE bob PASSWORD '***' LOGIN"},
+		{"pg unicode string with uescape", Postgres, "ALTER ROLE bob PASSWORD U&'s!0065cret' UESCAPE '!'", "ALTER ROLE bob PASSWORD '***' UESCAPE '!'"},
+		{"pg unicode connection string", Postgres, "SELECT dblink_connect(U&'password=hunter2')", "SELECT dblink_connect('***')"},
+		{"pg unicode string in subscription", Postgres, "CREATE SUBSCRIPTION s CONNECTION U&'host=h password=hunter2' PUBLICATION p", "CREATE SUBSCRIPTION s CONNECTION '***' PUBLICATION p"},
+		{"duckdb unicode string password", DuckDB, "ATTACH U&'host=h password=hunter2' AS pg (TYPE postgres)", "ATTACH '***' AS pg (TYPE postgres)"},
+		{"duckdb attach postgres", DuckDB, "ATTACH 'host=h password=hunter2' AS pg (TYPE postgres)", "ATTACH '***' AS pg (TYPE postgres)"},
+		{"duckdb attach mysql", DuckDB, "ATTACH 'mysql:host=h user=u password=hunter2' AS m", "ATTACH '***' AS m"},
+		{"duckdb create secret", DuckDB, "CREATE SECRET s (TYPE s3, KEY_ID 'AKIA1', SECRET 'hunter2', REGION 'eu')", "CREATE SECRET s (TYPE s3, KEY_ID '***', SECRET '***', REGION '***')"},
+		{"duckdb create persistent secret", DuckDB, "CREATE OR REPLACE PERSISTENT SECRET (TYPE huggingface, TOKEN 'hunter2')", "CREATE OR REPLACE PERSISTENT SECRET (TYPE huggingface, TOKEN '***')"},
+		{"duckdb azure connection string", DuckDB, "CREATE TEMPORARY SECRET (TYPE azure, CONNECTION_STRING 'AccountName=a;AccountKey=hunter2')", "CREATE TEMPORARY SECRET (TYPE azure, CONNECTION_STRING '***')"},
+		{"state ends with the statement", MySQL, "SET PASSWORD FOR a = 'x'; SELECT 'keep' = 'keep'", "SET PASSWORD FOR a = '***'; SELECT 'keep' = 'keep'"},
+		{"create secret ends with the statement", DuckDB, "CREATE SECRET (TYPE s3, SECRET 'x'); SELECT 'keep'", "CREATE SECRET (TYPE s3, SECRET '***'); SELECT 'keep'"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -184,13 +243,44 @@ func TestRedact(t *testing.T) {
 	}
 }
 
+// A U&'...' string is one token in PostgreSQL and DuckDB, and only when U& touches the quote.
+func TestLexUnicodeString(t *testing.T) {
+	kinds := func(d Dialect, s string) []tokenKind {
+		var ks []tokenKind
+		for _, tok := range d.lex(s) {
+			ks = append(ks, tok.kind)
+		}
+		return ks
+	}
+	cases := []struct {
+		d    Dialect
+		in   string
+		want []tokenKind
+	}{
+		{Postgres, "U&'a'", []tokenKind{tokString}},
+		{Postgres, "u&'a''b'", []tokenKind{tokString}},
+		{DuckDB, "U&'a'", []tokenKind{tokString}},
+		{Postgres, "u & 'a'", []tokenKind{tokWord, tokOther, tokString}},
+		{Postgres, "u&('a')", []tokenKind{tokWord, tokOther, tokOther, tokString, tokOther}},
+		{Postgres, "menu&'a'", []tokenKind{tokWord, tokOther, tokString}},
+		{Postgres, `U&"a"`, []tokenKind{tokWord, tokOther, tokIdent}},
+		{MySQL, "u&'a'", []tokenKind{tokWord, tokOther, tokString}},
+		{SQLite, "u&'a'", []tokenKind{tokWord, tokOther, tokString}},
+	}
+	for _, c := range cases {
+		if got := kinds(c.d, c.in); !slices.Equal(got, c.want) {
+			t.Errorf("%s %q: got %v, want %v", c.d.id, c.in, got, c.want)
+		}
+	}
+}
+
 func FuzzDialects(f *testing.F) {
 	for _, s := range []string{
-		"SELECT 1; DROP TABLE t", "/*! DROP */", "$a$ $$ $a$", "E'\\''", "'", "\"", "`", "/*", "--", "#",
+		"SELECT 1; DROP TABLE t", "/*! DROP */", "$a$ $$ $a$", "E'\\''", "U&'", "u&'a''", "'", "\"", "`", "/*", "--", "#",
 		"$", "$$", "$a", "/*M!", "WITH (", ")))", "EXPLAIN (", "PASSWORD", "IDENTIFIED BY '", "\x00\xff",
 		"DELIMITER $$\nSELECT 1; DROP TABLE t$$", "delimiter ;;\nEND;;\nDELIMITER ;\n", "DELIMITER '", "DELIMITER \\",
 		"SELECT 1; DELIMITER //\n", "\tDELIMITER\r\n",
-		"[", "[a;b]", "CREATE TRIGGER t BEGIN SELECT 1; END;", "CREATE TEMP TRIGGER t BEGIN SELECT CASE WHEN 1 THEN 2 END; END; DROP TABLE t",
+		"SET PASSWORD FOR a = '", "CREATE SECRET (", "'password=", "SOURCE_PASSWORD=", "ALTER USER a IDENTIFIED BY 'x' REPLACE", "[", "[a;b]", "CREATE TRIGGER t BEGIN SELECT 1; END;", "CREATE TEMP TRIGGER t BEGIN SELECT CASE WHEN 1 THEN 2 END; END; DROP TABLE t",
 	} {
 		f.Add(s)
 	}
@@ -211,7 +301,16 @@ func FuzzDialects(f *testing.F) {
 			if c.ReadOnly && c.Risk != tile.RiskNone {
 				t.Fatalf("read-only and risky: %+v for %q", c, in)
 			}
-			_ = d.Redact(in)
+			r := d.Redact(in)
+			// No literal left behind holds a password, and a second pass changes nothing.
+			for _, tok := range d.lex(r) {
+				if tok.kind == tokString && redact.Has(r[tok.start:tok.end]) {
+					t.Fatalf("literal %q kept in %q from %q", r[tok.start:tok.end], r, in)
+				}
+			}
+			if again := d.Redact(r); again != r {
+				t.Fatalf("redacting %q again gave %q", r, again)
+			}
 		}
 	})
 }
@@ -241,6 +340,16 @@ func TestClassifyEffects(t *testing.T) {
 		{Postgres, "INSERT INTO t VALUES (1)", tile.TxNone, false},
 		{Postgres, "SELECT 1; CREATE INDEX i ON t (a)", tile.TxNone, true},
 		{SQLite, "BEGIN EXCLUSIVE", tile.TxBegin, false},
+		{Postgres, "BEGIN ISOLATION LEVEL SERIALIZABLE", tile.TxBegin, false},
+		{Postgres, "begin work isolation level repeatable read, read only, not deferrable", tile.TxBegin, false},
+		{Postgres, "START TRANSACTION READ WRITE", tile.TxBegin, false},
+		{MySQL, "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY", tile.TxBegin, false},
+		{DuckDB, "BEGIN TRANSACTION READ ONLY", tile.TxBegin, false},
+		{Postgres, "ABORT", tile.TxEnd, false},
+		{Postgres, "ABORT TRANSACTION AND CHAIN", tile.TxBegin, false},
+		{MySQL, "BEGIN NOT ATOMIC DELETE FROM t; END", tile.TxNone, false},
+		{Postgres, "BEGIN READ ONLY DELETE FROM t", tile.TxNone, false},
+		{Postgres, "COMMIT READ ONLY", tile.TxNone, false},
 		{SQLite, "END TRANSACTION", tile.TxEnd, false},
 		{SQLite, "CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT 1; END", tile.TxNone, true},
 	}
@@ -248,6 +357,28 @@ func TestClassifyEffects(t *testing.T) {
 		got := c.d.Classify(c.in)
 		if got.Tx != c.tx || got.Schema != c.schema {
 			t.Errorf("%q: tx %v schema %v, want tx %v schema %v", c.in, got.Tx, got.Schema, c.tx, c.schema)
+		}
+	}
+}
+
+// TestClassifyTxAccess checks that a read-only profile allows transactions, except one that asks
+// the server to lift the session's own read-only mode.
+func TestClassifyTxAccess(t *testing.T) {
+	for in, readOnly := range map[string]bool{
+		"BEGIN READ ONLY": true,
+		"START TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ ONLY": true,
+		"BEGIN ISOLATION LEVEL READ UNCOMMITTED":                    true,
+		"ABORT":                                                     true,
+		"BEGIN READ WRITE":                                          false,
+		"START TRANSACTION READ ONLY, READ WRITE":                   false,
+		"BEGIN READ":                                                false,
+		"BEGIN NOT ATOMIC DELETE FROM t":                            false,
+		"BEGIN READ ONLY DELETE FROM t":                             false,
+		"ABORT DELETE FROM t":                                       false,
+		"START TRANSACTION, DELETE FROM t":                          false,
+	} {
+		if got := Postgres.Classify(in); got.ReadOnly != readOnly {
+			t.Errorf("%q: %+v, want read-only %v", in, got, readOnly)
 		}
 	}
 }

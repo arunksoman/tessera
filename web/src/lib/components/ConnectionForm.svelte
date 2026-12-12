@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { api, ApiError, type Files, type FormField, type Profile, type Saved } from '#lib/api.ts';
-	import { colors } from '#lib/connections.ts';
+	import { colors, serverChanged } from '#lib/connections.ts';
 	import { app } from '#lib/state.svelte.ts';
 	import { untrack } from 'svelte';
 	import Dialog from './Dialog.svelte';
@@ -25,6 +25,8 @@
 	let noHistory = $state(initial?.noHistory ?? false);
 	let values = $state<Record<string, string>>({});
 	let secrets = $state<Record<string, string>>({});
+	// A saved password is kept only for the same server; the API refuses to keep it otherwise.
+	const moved = $derived(serverChanged(editing, app.tile(tileID), values));
 	let reveal = $state<Record<string, boolean>>({});
 	let busy = $state(false);
 	let error = $state('');
@@ -133,6 +135,7 @@
 
 	async function save(e: SubmitEvent) {
 		e.preventDefault();
+		if (editing && app.risky(editing.name) && !confirm('Saving ends the sessions of this connection, and its open tabs have work that may be lost. Save anyway?')) return;
 		busy = true;
 		error = '';
 		saved = null;
@@ -178,7 +181,7 @@
 		{#if f.type === 'secret'}
 			<div class="secret">
 				<input id="f-{f.name}" class="input" type={reveal[f.name] ? 'text' : 'password'} bind:value={secrets[f.name]}
-					autocomplete="new-password" placeholder={editing?.tile === tileID && editing.secrets[f.name] ? 'Saved; leave blank to keep' : ''} />
+					autocomplete="new-password" placeholder={editing?.tile === tileID && editing.secrets[f.name] ? (moved ? 'Enter again: the server changed' : 'Saved; leave blank to keep') : ''} />
 				<button type="button" class="btn ghost icon" aria-label={reveal[f.name] ? 'Hide' : 'Show'} aria-pressed={!!reveal[f.name]}
 					onclick={() => (reveal[f.name] = !reveal[f.name])}><Icon name={reveal[f.name] ? 'eyeOff' : 'eye'} /></button>
 			</div>

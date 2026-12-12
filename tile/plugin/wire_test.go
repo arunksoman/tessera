@@ -26,6 +26,8 @@ func TestWireNames(t *testing.T) {
 			`{"filter":[{"field":"a","op":"=","value":{"kind":5,"raw":"eA=="}}],"cursor":"c","limit":10}`},
 		{tile.Layout{Fields: []tile.Field{}, Key: []string{"k"}, Estimate: -1, Paging: tile.PagingCursor, Shape: tile.ShapeKeyValue},
 			`{"fields":[],"key":["k"],"estimate":-1,"paging":1,"shape":3}`},
+		{tile.Layout{Fields: []tile.Field{{Name: "g", Kind: tile.KindInt, Generated: true}}, Key: []string{"k"}},
+			`{"fields":[{"name":"g","kind":2,"generated":true}],"key":["k"],"estimate":0}`},
 		{tile.Manifest{ID: "redis", Name: "Redis", Version: "0.1.0", MinTess: "0.4.0", Stability: "beta"},
 			`{"id":"redis","name":"Redis","api_version":0,"style":{},"conn_form":{"fields":null},"version":"0.1.0","min_tess":"0.4.0","stability":"beta"}`},
 		{tile.ObjectRef{}.Child("db", "0"), `{"path":[{"kind":"db","name":"0"}]}`},
@@ -48,6 +50,8 @@ func TestWireNames(t *testing.T) {
 		{OpenRequest{Env: 1, Files: &tile.FileLimit{Dir: "/d"}}, `{"config":{"values":null},"env":1,"files":{"dir":"/d"}}`},
 		{tile.Value{Kind: tile.KindText, Raw: []byte("x"), Truncated: true, FullSize: 9}, `{"kind":5,"truncated":true,"full_size":9,"raw":"eA=="}`},
 		{tile.Request{Text: "x", Preview: &tile.Preview{Bytes: 4, Whole: []int{0}}}, `{"text":"x","preview":{"bytes":4,"whole":[0]}}`},
+		{SessionReply{Session: 1, Facets: Facets{Pinger: true, TxReporter: true}}, `{"session":1,"facets":{"pinger":true,"tx_reporter":true}}`},
+		{InTxReply{InTx: true}, `{"in_tx":true}`},
 		{tile.PlanStep{Request: tile.Request{Text: "x"}, ExpectRows: -1}, `{"request":{"text":"x"},"preview":"","expect_rows":-1}`},
 	}
 	for _, c := range cases {

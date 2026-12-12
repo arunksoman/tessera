@@ -19,13 +19,24 @@ type Dialect struct {
 	// Text renders a quoted column as the text the server sends, so a guard compares what the
 	// user saw and works on types without an equality operator.
 	Text func(column string) string
-	Like string // case-insensitive LIKE
+	// Exact makes a comparison of that text exact, ignoring the column's collation, so a guard
+	// sees a change to case, accents, or trailing spaces. Search keeps the collation. Nil
+	// leaves the comparison as it is.
+	Exact func(text string) string
+	Like  string // case-insensitive LIKE
 	// Escape follows LIKE where backslash is not already its escape character.
 	Escape string
-	// Column renders a field in a browse's select list. Nil quotes the field's name.
+	// Column renders a field as the expression a browse selects, for types whose value the
+	// driver would print differently from the server. A guard compares the same expression, so
+	// it sees the text the user saw. Nil, or the quoted name, selects the column itself.
 	Column func(tile.Field) string
-	Begin  string
-	Family Family
+	// Bytes renders binary as a literal in a script. Nil uses the family's hex form.
+	Bytes func([]byte) string
+	// Override goes before VALUES in an insert, so loading back an export keeps values the
+	// store would otherwise assign, such as an identity column's.
+	Override string
+	Begin    string
+	Family   Family
 }
 
 type builder struct {
@@ -46,6 +57,15 @@ func (d Dialect) object(ref tile.ObjectRef) string {
 	return strings.Join(parts, ".")
 }
 
+// expr is the field's browse expression, when it is not the column itself.
+func (d Dialect) expr(f tile.Field) (string, bool) {
+	if d.Column == nil {
+		return "", false
+	}
+	e := d.Column(f)
+	return e, e != d.Quote(f.Name)
+}
+
 func fieldIndex(l tile.Layout, name string) int {
 	return slices.IndexFunc(l.Fields, func(f tile.Field) bool { return f.Name == name })
 }
@@ -57,8 +77,8 @@ func (d Dialect) Select(ref tile.ObjectRef, l tile.Layout, q tile.BrowseQuery) (
 	cols := make([]string, len(l.Fields))
 	for i, f := range l.Fields {
 		cols[i] = d.Quote(f.Name)
-		if d.Column != nil {
-			cols[i] = d.Column(f)
+		if e, ok := d.expr(f); ok {
+			cols[i] = e + " AS " + d.Quote(f.Name)
 		}
 	}
 	var where []string
@@ -92,14 +112,18 @@ func (d Dialect) Select(ref tile.ObjectRef, l tile.Layout, q tile.BrowseQuery) (
 	if len(order) > 0 {
 		terms := make([]string, 0, len(order))
 		for _, k := range order {
+			col := d.Quote(k.Field)
+			if _, ok := d.expr(l.Fields[fieldIndex(l, k.Field)]); ok {
+				col = d.object(ref) + "." + col // ORDER BY would otherwise sort by the selected text
+			}
 			if !slices.Contains(l.Key, k.Field) {
-				terms = append(terms, "("+d.Quote(k.Field)+" IS NULL) ASC")
+				terms = append(terms, "("+col+" IS NULL) ASC")
 			}
 			dir := "ASC"
 			if k.Desc {
 				dir = "DESC"
 			}
-			terms = append(terms, d.Quote(k.Field)+" "+dir)
+			terms = append(terms, col+" "+dir)
 		}
 		s.WriteString(" ORDER BY " + strings.Join(terms, ", "))
 	}
@@ -190,8 +214,12 @@ func (d Dialect) update(ref tile.ObjectRef, l tile.Layout, c tile.Change) (tile.
 	}
 	names := make([]string, 0, len(c.Set))
 	for name := range c.Set {
-		if fieldIndex(l, name) < 0 {
+		i := fieldIndex(l, name)
+		if i < 0 {
 			return tile.PlanStep{}, fmt.Errorf("unknown field %q", name)
+		}
+		if l.Fields[i].Generated {
+			return tile.PlanStep{}, fmt.Errorf("%q is generated: the database computes it, so it cannot be edited", name)
 		}
 		if _, ok := c.Old[name]; !ok {
 			return tile.PlanStep{}, fmt.Errorf("no old value for %q, so the update has no guard", name)
@@ -230,8 +258,19 @@ func (d Dialect) update(ref tile.ObjectRef, l tile.Layout, c tile.Change) (tile.
 		write(" AND ")
 		if old := c.Old[name]; old.Kind == tile.KindNull {
 			write(d.Quote(name) + " IS NULL")
+		} else if old.Kind == tile.KindBytes {
+			// Bytes as text depend on the connection's character set, so compare them as bytes.
+			write(d.Quote(name) + " = ")
+			bind(old)
 		} else {
-			write(d.Text(d.Quote(name)) + " = ")
+			text := d.Text(d.Quote(name))
+			if e, ok := d.expr(l.Fields[fieldIndex(l, name)]); ok {
+				text = e
+			}
+			if d.Exact != nil {
+				text = d.Exact(text)
+			}
+			write(text + " = ")
 			bind(old)
 		}
 	}

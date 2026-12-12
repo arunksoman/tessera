@@ -62,6 +62,17 @@ func (f fakeTile) Manifest() tile.Manifest {
 	}}}
 }
 
+// urlTile stands for a plugin that names its own fields: its server is a url, its secret a token.
+type urlTile struct{ fakeTile }
+
+func (urlTile) Manifest() tile.Manifest {
+	return tile.Manifest{ID: "urlplug", Name: "URL plugin", ConnForm: tile.Form{Fields: []tile.FormField{
+		{Name: "url", Label: "URL", Type: "text", Required: true},
+		{Name: "database", Label: "Database", Type: "text"},
+		{Name: "token", Label: "Token", Type: "secret"},
+	}}}
+}
+
 func (f fakeTile) ConfigWarnings(cfg tile.ConnConfig) []string {
 	if cfg.Values["mode"] == "weak" {
 		return []string{"weak mode"}
@@ -110,6 +121,9 @@ func (fakeConn) Layout(_ context.Context, ref tile.ObjectRef) (tile.Layout, erro
 	switch ref.Path[len(ref.Path)-1].Name {
 	case "items":
 		l.Key = []string{"id"}
+	case "floats":
+		// Browsed as text, as SQL tiles read floats, while the layout says float.
+		l.Key, l.Fields[1].Kind = []string{"id"}, tile.KindFloat
 	case "keys":
 		// A key-value store pages by a server cursor, as SCAN does.
 		l.Key, l.Paging, l.Shape = []string{"id"}, tile.PagingCursor, tile.ShapeKeyValue
@@ -319,6 +333,12 @@ func newFixture(t *testing.T, profiles ...store.Profile) *fixture {
 
 func newFixtureAt(t *testing.T, cfg Config, profiles ...store.Profile) *fixture {
 	t.Helper()
+	return newFixtureWith(t, cfg, nil, profiles...)
+}
+
+// newFixtureWith registers tiles made by extra after the fake tile, sharing its database.
+func newFixtureWith(t *testing.T, cfg Config, extra func(*fakeDB) []tile.Tile, profiles ...store.Profile) *fixture {
+	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(dir)
 	if err != nil {
@@ -333,12 +353,16 @@ func newFixtureAt(t *testing.T, cfg Config, profiles ...store.Profile) *fixture 
 		if p.Tile == "" {
 			p.Tile = "fake"
 		}
-		if err := st.SaveProfile(p); err != nil {
+		if err := st.SaveProfile(p, store.SaveOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	db := newFakeDB(250)
-	e := engine.New(st, vault, "tester", fakeTile{db})
+	tiles := []tile.Tile{fakeTile{db}}
+	if extra != nil {
+		tiles = append(tiles, extra(db)...)
+	}
+	e := engine.New(st, vault, "tester", tiles...)
 	cfg.Engine = e
 	s := newServer(t, cfg)
 	t.Cleanup(s.Close)

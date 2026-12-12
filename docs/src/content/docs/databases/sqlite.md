@@ -48,7 +48,7 @@ The path is percent-encoded into a `file:` URI, so a `?` or `#` in a file name c
 - **Sessions** are discarded when they close rather than reset, so temporary tables, `ATTACH`, and `PRAGMA` changes never reach the next session.
 - **Language:** bracketed identifiers, trigger bodies with semicolons, and `BEGIN IMMEDIATE` and the other lock modes.
 
-SQLite has no exact decimal type, so it stores decimals as floating point. Columns declared `DATE`, `DATETIME`, or `TIMESTAMP` are browsed as text, exactly as stored.
+SQLite has no exact decimal type, so it stores decimals as floating point. Columns declared `DATE`, `DATETIME`, or `TIMESTAMP` are browsed as text, exactly as stored. Floating-point columns, such as `REAL` and `DOUBLE`, are browsed as SQLite's own text for them, so `3` stored in a `REAL` column shows as `3.0` and `1e20` as `1.0e+20`.
 
 ## Load Sakila into SQLite
 

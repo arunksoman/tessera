@@ -17,10 +17,21 @@ Before anything runs, tess splits the script into statements and classifies each
 | Class | Statements |
 |---|---|
 | **Read** | `SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN` (without `ANALYZE` on a write), `VALUES`, `TABLE`, `WITH` queries that only read, and plain `BEGIN`, `COMMIT`, and `ROLLBACK` |
-| **Write** | `INSERT`, `UPDATE ... WHERE`, `DELETE ... WHERE`, `MERGE`, `REPLACE`, `SELECT ... INTO`, `SELECT ... FOR UPDATE`, `CREATE`, `ALTER` without `DROP`, `GRANT`, `CALL`, and every statement tess does not recognise |
+| **Write** | `INSERT`, `UPDATE ... WHERE`, `DELETE ... WHERE`, `MERGE`, `REPLACE`, `SELECT ... INTO`, `SELECT ... FOR UPDATE`, a call to a built-in function that changes state (see below), `CREATE`, `ALTER` without `DROP`, `GRANT`, `CALL`, and every statement tess does not recognise |
 | **Destructive** | `DROP`, `TRUNCATE`, `ALTER ... DROP`, and `UPDATE` or `DELETE` without `WHERE`, including inside a CTE or `EXPLAIN ANALYZE` |
 
 Unknown statements count as writes: the classifier is default-deny. A write hidden in a CTE, such as `WITH gone AS (DELETE FROM t RETURNING *) SELECT ...`, is found, because tess scans every word, not only the first.
+
+A `SELECT` that calls a built-in function that changes state is a write too, wherever the call sits and however the name is qualified or quoted:
+
+- sequences: `nextval`, `setval`, and MariaDB's `NEXT VALUE FOR`
+- `set_config`, which could turn off the read-only mode tess sets for a session
+- server administration: `pg_terminate_backend`, `pg_cancel_backend`, `pg_reload_conf`, `pg_rotate_logfile`, `pg_switch_wal`, `pg_create_restore_point`, `pg_promote`, and the replication slot functions
+- locks: the `pg_advisory_*` and `pg_try_advisory_*` lock functions, and `GET_LOCK`
+- large objects, which can also read and write files on the server: `lo_creat`, `lo_create`, `lo_import`, `lo_export`, `lo_unlink`, `lo_put`, `lo_from_bytea`, `lowrite`, `lo_truncate`, and `lo_truncate64`
+- `dblink`, `dblink_exec`, and `dblink_send_query`, which run statements on another server
+
+A PostgreSQL name written with Unicode escapes, such as `U&"\0073etval"`, counts as a write, because tess cannot tell which function it names. tess cannot tell what a function you define does, so calling one counts as a read.
 
 ## What asks for confirmation
 
@@ -52,14 +63,15 @@ Production connections confirm every write, not only destructive ones, and the c
 `--read-only` (or *Read-only* in the web form) refuses every statement that is not a read, before it is sent. tess also asks the server to enforce it: PostgreSQL and MySQL sessions start read-only transactions, and SQLite sets `query_only`.
 
 <Aside type="caution">
-Read-only mode is a guardrail, not a security boundary. A statement can call a function that writes, and a session can turn server read-only off again. For a hard guarantee, connect as a database role that has no write privileges.
+Read-only mode is a guardrail, not a security boundary. tess refuses `SET` and `set_config`, which could turn the server's read-only mode off, but it cannot see inside a function you define: one can write, which the read-only session refuses, or call `set_config` itself and turn the mode off. For a hard guarantee, connect as a database role that has no write privileges.
 </Aside>
 
 ## Edits and structure changes
 
 Edits in the grid and changes in the table designer never run directly. They become a **plan**: the exact statements, shown to you before anything runs. The text you preview is the text that runs; tess checks a hash of the plan when you apply it.
 
-- Edits run in one transaction. Each `UPDATE` matches the row by its key and by the values you saw, so if the row changed since you loaded it, the update matches nothing, everything rolls back, and you see a conflict.
+- Edits run in one transaction. Each `UPDATE` matches the row by its key and by the values you saw, so if the row changed since you loaded it, the update matches nothing, everything rolls back, and you see a conflict. The values are compared exactly, byte for byte, not under the column's collation, so a change to case, accents, or trailing spaces is a conflict too. Search and filters still follow the collation.
+- On a MySQL or MariaDB table whose engine has no transactions, such as MyISAM, Aria, or MEMORY, nothing can roll back. The preview says so, each change applies on its own, and a conflict or failure says which changes before it stay applied.
 - Structure changes say whether they are atomic. MySQL and MariaDB commit each DDL statement on its own, so the preview warns you that a failure halfway leaves earlier steps applied.
 - Applying on a production connection asks for the connection's name.
 - Rename, truncate, and drop from the tree's menu ask you to type the connection's name.
@@ -77,9 +89,21 @@ A full result grid is not a cancel. When a result passes the [display limit](/gu
 
 ## History and audit
 
-Every statement you run goes into the connection's history, redacted so that passwords in statements like `CREATE USER ... PASSWORD '...'` are removed first. Turn history off per connection with `--no-history`.
+Every statement you run goes into the connection's history, redacted first. Redaction hides:
 
-Every write also goes into the audit log, with the operating system user, the connection, the redacted statement, and the number of rows changed, even when history is off. Each entry carries the hash of the one before it:
+- a string after a password keyword: `PASSWORD '...'`, `IDENTIFIED BY '...'`, `REPLACE '...'` (the current password), `SET PASSWORD FOR user = '...'`, and replication settings such as `SOURCE_PASSWORD = '...'`. On PostgreSQL this includes escape and Unicode strings, `E'...'` and `U&'...'`.
+- every string in DuckDB's `CREATE SECRET`
+- in any statement, a whole string that holds a connection string with a password, such as `password=...` or `user:password@host`. This covers PostgreSQL's `CREATE SUBSCRIPTION ... CONNECTION '...'` and `dblink`, and DuckDB's `ATTACH '...'`.
+
+Databases often quote the statement in an error, so the stored error is redacted too: passwords in connection strings are hidden, and when redaction changed the statement, or the database reports a syntax error, quoted text in the error is replaced by `[quoted text hidden]`. You still see the whole error when the statement fails.
+
+Redaction recognizes these forms; it does not understand every statement. A password passed some other way, such as a bare unquoted word or an argument to your own function, is stored as written. Turn history off per connection with `--no-history`.
+
+Every write also goes into the audit log, with the operating system user, the connection, the redacted statement, and the number of rows changed, even when history is off.
+
+An import is one entry in history and one in the audit log, however many batches it takes, such as `-- import into public.customers (id, name, email): 100000 records added`, with the number of records added and any error. The loaded values never reach either. An import that runs in one transaction is recorded before it commits, so if the entry cannot be written, nothing is added. When an import fails part way on a table that cannot roll back, the entry counts the records that stayed. An import refused before anything reaches the database, such as on a read-only connection, records nothing.
+
+Each audit entry carries the hash of the one before it:
 
 ```sh
 tess audit verify
@@ -87,6 +111,25 @@ tess audit verify
 ```
 
 The chain shows that entries were changed or removed. It cannot stop someone with access to your files from rewriting the whole log; forward it elsewhere if you need that.
+
+### Clearing history and audit
+
+Versions before 0.6.3 stored some passwords that redaction now hides, such as those in connection strings and in error text. To remove what is already stored:
+
+```sh
+tess history clear -c app    # one connection's history; without -c, all of it
+tess audit clear             # asks first; --yes in scripts
+```
+
+Clearing the audit log removes every entry and starts a new chain. Its first entry records who cleared it, when, how many entries went, and the hash of the last one, so `tess audit verify` reports the gap instead of passing silently:
+
+```sh
+tess audit verify
+# audit log intact: 12 entries
+# the log was cleared by alice at 2026-12-06 10:00:00, 1832 entries removed
+```
+
+Keep a copy of `state.db` first if you need the old entries.
 
 ## Untrusted data
 

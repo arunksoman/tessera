@@ -11,7 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arunksoman/tessera/internal/engine"
 	"github.com/arunksoman/tessera/internal/lang/sqlish"
+	"github.com/arunksoman/tessera/internal/secrets"
+	"github.com/arunksoman/tessera/internal/store"
 	"github.com/arunksoman/tessera/tile"
 	"github.com/arunksoman/tessera/tile/tiletest"
 )
@@ -32,14 +35,33 @@ func TestConformanceOutOfProcess(t *testing.T) { tiletest.Run(t, harness(t, tile
 func harness(t *testing.T, tl tile.Tile) tiletest.Harness {
 	path := fixtureDB(t, "../../test/fixtures/duckdb.sql")
 	return tiletest.Harness{
-		Open:   func(t *testing.T) tile.Conn { return openPath(t, tl, path) },
-		Schema: tile.ObjectRef{}.Child("schema", "main"),
+		BytesType:     "blob",
+		NoCaseType:    func(*testing.T, tile.Session) string { return "VARCHAR COLLATE NOCASE" },
+		Open:          func(t *testing.T) tile.Conn { return openPath(t, tl, path) },
+		Schema:        tile.ObjectRef{}.Child("schema", "main"),
+		GeneratedType: "INTEGER GENERATED ALWAYS AS (a * 2) VIRTUAL",
 		ManyRowsSQL: func(n int) string {
 			return `SELECT range, md5(range::VARCHAR) FROM range(` + strconv.Itoa(n) + `)`
 		},
 		// Runs until interrupted.
 		SleepSQL: `SELECT count(*) FROM range(1000000000000)`,
 		ArgMark:  "$1",
+		Begin:    []string{"BEGIN", "BEGIN TRANSACTION READ ONLY"},
+		LoseTx: func(t *testing.T, c tile.Conn, s tile.Session) {
+			other, err := c.Session(context.Background(), tile.SessionOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			exec(t, s, `CREATE TABLE tt_tx (n int PRIMARY KEY)`)
+			t.Cleanup(func() { exec(t, s, `DROP TABLE tt_tx`) })
+			exec(t, s, "BEGIN")
+			exec(t, s, `INSERT INTO tt_tx VALUES (1)`)
+			exec(t, other, `INSERT INTO tt_tx VALUES (1)`)
+			if _, err := run(s, "COMMIT"); err == nil {
+				t.Fatal("the commit did not fail")
+			}
+		},
 		State: []tiletest.StateCheck{
 			{Name: "setting", Set: `SET search_path = 'pg_catalog'`, Probe: `SELECT current_setting('search_path')`},
 			{Name: "variable", Set: `SET VARIABLE tt_state = 7`, Probe: `SELECT getvariable('tt_state')`},
@@ -555,4 +577,49 @@ func TestReadOnly(t *testing.T) {
 	refuse("after an early close")
 	// Other sessions still write.
 	exec(t, w, `INSERT INTO ro VALUES (2)`)
+}
+
+// History and audit come from the engine, which redacts with this plugin's language, so a
+// password in an ATTACH connection string or a CREATE SECRET is never stored, nor is an error
+// that quotes it.
+func TestPasswordsStayOutOfHistory(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	vault, err := secrets.OpenVault(dir, make([]byte, secrets.KeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveProfile(store.Profile{Name: "duck", Tile: Tile{}.Manifest().ID, Values: map[string]string{"path": ":memory:"}}, store.SaveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	e := engine.New(st, vault, "tester", Tile{})
+	c, err := e.Open(context.Background(), "duck")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, stmt := range []string{
+		`ATTACH 'host=127.0.0.1 port=1 password=hunter2' AS pg (TYPE postgres)`,
+		`ATTACH 'mysql:host=127.0.0.1 port=1 password=hunter2' AS m`,
+		`CREATE SECRET s (TYPE s3, KEY_ID 'k', SECRET 'hunter2')`,
+	} {
+		c.Run(context.Background(), stmt, engine.RunOptions{Confirm: func(engine.Prompt) bool { return true }},
+			func(int, tile.Frame) error { return nil })
+	}
+	h, err := st.History("duck", 10)
+	if err != nil || len(h) != 3 {
+		t.Fatalf("history = %+v, %v", h, err)
+	}
+	for _, entry := range h {
+		if strings.Contains(entry.Statement, "hunter2") || strings.Contains(entry.Error, "hunter2") {
+			t.Errorf("password stored: %+v", entry)
+		}
+	}
+	if n, err := st.VerifyAudit(); err != nil || n != 3 {
+		t.Fatalf("audit = %d, %v", n, err)
+	}
 }

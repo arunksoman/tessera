@@ -66,7 +66,7 @@ Check the built app under the real CSP in three browsers with `PLAYWRIGHT_DIR=<d
 
 Check large values end to end in three browsers on SQLite with `PLAYWRIGHT_DIR=<dir> node web/spikes/large/check.mjs`.
 
-Check the SQL tab end to end in three browsers against PostgreSQL, MySQL, MariaDB, and SQLite with `PLAYWRIGHT_DIR=<dir> node web/spikes/sqltab/check.mjs`; it covers format, run current statement, result export, and manual commit. It needs `make` and the compose servers. `BROWSERS` and `DBS` limit the runs.
+Check the SQL tab end to end in three browsers against PostgreSQL, MySQL, MariaDB, and SQLite with `PLAYWRIGHT_DIR=<dir> node web/spikes/sqltab/check.mjs`; it covers format, run current statement, result export, manual commit, cancel, and reload. It needs `make` and the compose servers. `BROWSERS` and `DBS` limit the runs.
 
 A release comes from pushing an annotated tag like `v0.1.0` on a commit in `main`. The tag message becomes the release notes, and `scripts/release-build.sh` sets the version through `-X main.version`.
 
@@ -100,6 +100,6 @@ Dependencies point one way: `cmd/tess` → `internal/cli` → `internal/tui` →
 - **`ErrStop` is not a cancel.** When a sink is full, the engine cancels only a read outside a transaction. A write, or anything in a transaction, drains to its end with rows discarded, because cancelling rolls back MariaDB's `RETURNING` writes and aborts PostgreSQL transactions. Cancelling the context always stops the server. Front-ends bound what they hold with `engine.Budget`; its numbers are repeated in `web/src/lib/memory.ts`.
 - **Connection settings are built field by field,** never from user-supplied connection strings. `postgres.parseKeys` is an allowlist, and passwords stay out of parsed strings so they cannot appear in errors.
 - **TLS verifies by default,** set explicitly in each tile, because PostgreSQL's driver default of `prefer` can silently fall back to plaintext.
-- **The engine never matches statement verbs.** Transaction state and schema changes come from `Classification.Tx` and `Classification.Schema`, which each tile's language sets, so non-SQL languages work. Browse paging goes through `engine.PageQuery` and `engine.MorePages`, because a cursor-paged store can return a short page while more remain.
+- **The engine never matches statement verbs.** Transaction state comes from the session through `tile.TxReporter`, asked after every statement, failed ones too. `Classification.Tx` is the fallback, and schema changes come from `Classification.Schema`; each tile's language sets both, so non-SQL languages work. Browse paging goes through `engine.PageQuery` and `engine.MorePages`, because a cursor-paged store can return a short page while more remain.
 - **Sessions reset state on close,** so read-only mode and `SET` values cannot leak to the next user of a pooled connection. MySQL, SQLite, and DuckDB discard the connection; the MySQL driver's reset clears nothing.
 - **Edits are guarded and planned.** `Plan` has no side effects, and `Conn.Apply` checks the plan hash, so the text previewed is the text run. A row-count mismatch rolls back and reports a conflict.

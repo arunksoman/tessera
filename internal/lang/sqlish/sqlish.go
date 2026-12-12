@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/arunksoman/tessera/internal/redact"
 	"github.com/arunksoman/tessera/tile"
 )
 
@@ -135,9 +136,12 @@ func (d Dialect) lexUntil(s string, stop func(token) bool) []token {
 			for end < len(s) && isWordPart(s[end]) {
 				end++
 			}
-			// Postgres E'...' strings honour backslashes.
+			// Postgres E'...' strings honour backslashes; U&'...' strings do not.
 			if d.dollarQuote && end == i+1 && (c == 'e' || c == 'E') && end < len(s) && s[end] == '\'' {
 				end = quoted(s, end, '\'', true)
+				emit(tokString, i, end)
+			} else if d.dollarQuote && end == i+1 && (c == 'u' || c == 'U') && strings.HasPrefix(s[end:], "&'") {
+				end = quoted(s, end+1, '\'', false)
 				emit(tokString, i, end)
 			} else {
 				emit(tokWord, i, end)
@@ -465,7 +469,7 @@ func (d Dialect) classifyPlain(stmt string) tile.Classification {
 		if len(cur) == 0 {
 			continue
 		}
-		c := classifyOne(cur)
+		c := classifyOne(stmt, cur)
 		schema := worst.Schema || c.Schema
 		if first || c.Risk > worst.Risk {
 			worst = c
@@ -476,11 +480,32 @@ func (d Dialect) classifyPlain(stmt string) tile.Classification {
 	return worst
 }
 
+// stateFuncs are built-in functions that change state, so a SELECT calling one is not a read.
+// Functions a user defines cannot be known here; the server's read-only mode covers those, so
+// set_config, which can lift that mode, must count as a write.
+var stateFuncs = []string{
+	// Sequences, in PostgreSQL, DuckDB, and MariaDB.
+	"NEXTVAL", "SETVAL",
+	// PostgreSQL settings, server administration, and replication.
+	"SET_CONFIG", "PG_TERMINATE_BACKEND", "PG_CANCEL_BACKEND", "PG_RELOAD_CONF", "PG_ROTATE_LOGFILE",
+	"PG_SWITCH_WAL", "PG_CREATE_RESTORE_POINT", "PG_PROMOTE", "PG_CREATE_PHYSICAL_REPLICATION_SLOT",
+	"PG_CREATE_LOGICAL_REPLICATION_SLOT", "PG_DROP_REPLICATION_SLOT",
+	// Locks, which FOR UPDATE takes too.
+	"PG_ADVISORY_LOCK", "PG_ADVISORY_LOCK_SHARED", "PG_ADVISORY_XACT_LOCK", "PG_ADVISORY_XACT_LOCK_SHARED",
+	"PG_TRY_ADVISORY_LOCK", "PG_TRY_ADVISORY_LOCK_SHARED", "PG_TRY_ADVISORY_XACT_LOCK",
+	"PG_TRY_ADVISORY_XACT_LOCK_SHARED", "GET_LOCK",
+	// PostgreSQL large objects, which can also read and write files on the server.
+	"LO_CREAT", "LO_CREATE", "LO_IMPORT", "LO_EXPORT", "LO_UNLINK", "LO_PUT", "LO_FROM_BYTEA", "LOWRITE",
+	"LO_TRUNCATE", "LO_TRUNCATE64",
+	// dblink runs any statement on another server.
+	"DBLINK", "DBLINK_EXEC", "DBLINK_SEND_QUERY",
+}
+
 // schemaVerbs define objects rather than data. TRUNCATE is among them because, like DDL, it
 // commits implicitly where DDL is not transactional.
 var schemaVerbs = []string{"CREATE", "ALTER", "DROP", "RENAME", "TRUNCATE"}
 
-func classifyOne(toks []token) tile.Classification {
+func classifyOne(stmt string, toks []token) tile.Classification {
 	verbAt := slices.IndexFunc(toks, func(t token) bool { return t.kind == tokWord })
 	if verbAt < 0 {
 		return tile.Classification{Verb: "", Risk: tile.RiskWrite, Reason: "unrecognised statement"}
@@ -504,13 +529,37 @@ func classifyOne(toks []token) tile.Classification {
 	if !slices.Contains(readVerbs, verb) && !isTxControl(toks) {
 		c.Risk, c.Reason = tile.RiskWrite, verb+" is not known to be read-only"
 	}
+	if c.Tx == tile.TxBegin && hasWord(toks, "WRITE") {
+		// It would lift the read-only mode the server enforces for the session.
+		c.Risk, c.Reason = tile.RiskWrite, "READ WRITE allows writes"
+	}
 
 	// Writes can sit inside CTEs and EXPLAIN ANALYZE, so scan every word.
 	for i, t := range toks {
+		// A U&"..." name holds escapes, so which function it calls cannot be read here.
+		if t.kind == tokIdent && i >= 2 && toks[i-2].upper == "U" && toks[i-2].end == toks[i-1].start &&
+			toks[i-1].end == t.start && stmt[toks[i-1].start:toks[i-1].end] == "&" {
+			raise(&c, tile.RiskWrite, "a name with Unicode escapes could call a function that changes state")
+		}
+		if i+1 < len(toks) && toks[i+1].open && (t.kind == tokWord || t.kind == tokIdent) {
+			name := t.upper
+			if t.kind == tokIdent && t.end-t.start >= 2 {
+				name = strings.ToUpper(stmt[t.start+1 : t.end-1]) // only for a call, which is rare
+			}
+			// Under EXPLAIN without ANALYZE nothing is called.
+			if slices.Contains(stateFuncs, name) && (verb != "EXPLAIN" || hasWord(toks, "ANALYZE")) {
+				raise(&c, tile.RiskWrite, strings.ToLower(name)+"() changes state")
+			}
+		}
 		if t.kind != tokWord {
 			continue
 		}
 		switch t.upper {
+		case "NEXT":
+			// MariaDB's NEXT VALUE FOR s advances a sequence.
+			if i+2 < len(toks) && toks[i+1].upper == "VALUE" && toks[i+2].upper == "FOR" && (verb != "EXPLAIN" || hasWord(toks, "ANALYZE")) {
+				raise(&c, tile.RiskWrite, "NEXT VALUE FOR advances a sequence")
+			}
 		case "DELETE", "UPDATE":
 			if t.upper == "UPDATE" && i > 0 && toks[i-1].upper == "FOR" {
 				raise(&c, tile.RiskWrite, "FOR UPDATE takes locks")
@@ -554,17 +603,54 @@ func isTxControl(toks []token) bool {
 		return false
 	}
 	switch toks[0].upper {
-	case "BEGIN", "COMMIT", "END", "ROLLBACK":
-	case "START":
-		if len(toks) < 2 || toks[1].upper != "TRANSACTION" {
-			return false
+	case "BEGIN":
+		if txModes(toks[1:]) {
+			return true
 		}
+	case "COMMIT", "END", "ROLLBACK", "ABORT":
+	case "START":
+		return len(toks) > 1 && toks[1].upper == "TRANSACTION" && txModes(toks[1:])
 	default:
 		return false
 	}
 	return !slices.ContainsFunc(toks[1:], func(t token) bool {
 		return t.kind != tokWord || !slices.Contains(txWords, t.upper)
 	})
+}
+
+// txModeForms are the options of BEGIN and START TRANSACTION, of every dialect.
+var txModeForms = [][]string{
+	{"ISOLATION", "LEVEL", "SERIALIZABLE"},
+	{"ISOLATION", "LEVEL", "REPEATABLE", "READ"},
+	{"ISOLATION", "LEVEL", "READ", "COMMITTED"},
+	{"ISOLATION", "LEVEL", "READ", "UNCOMMITTED"},
+	{"READ", "ONLY"},
+	{"READ", "WRITE"},
+	{"DEFERRABLE"},
+	{"NOT", "DEFERRABLE"},
+	{"WITH", "CONSISTENT", "SNAPSHOT"},
+}
+
+// txModes reports whether the tokens after BEGIN or START are only transaction options, matched
+// whole, so no other statement can follow them unseen.
+func txModes(toks []token) bool {
+	if len(toks) > 0 && (toks[0].upper == "TRANSACTION" || toks[0].upper == "WORK") {
+		toks = toks[1:]
+	}
+next:
+	for first := true; len(toks) > 0; first = false {
+		if !first && toks[0].comma {
+			toks = toks[1:]
+		}
+		for _, form := range txModeForms {
+			if len(toks) >= len(form) && slices.EqualFunc(toks[:len(form)], form, func(t token, w string) bool { return t.kind == tokWord && t.upper == w }) {
+				toks = toks[len(form):]
+				continue next
+			}
+		}
+		return false
+	}
+	return true
 }
 
 // DEFERRED, IMMEDIATE, and EXCLUSIVE are SQLite's locking modes for BEGIN.
@@ -608,20 +694,30 @@ func hasWhereAtDepth(toks []token, depth int) bool {
 
 const redacted = "'***'"
 
-// Redact hides string literals that follow password keywords, for history and audit.
+// Redact hides string literals that hold secrets, for history and audit: those in a password
+// position, every literal of a CREATE SECRET, and, in any statement, a literal that holds a
+// connection string with a password, such as the argument of dblink or ATTACH. Such a literal
+// is hidden whole, because a quote escaped inside it could hide where the password ends.
 func (d Dialect) Redact(stmt string) string {
 	toks := d.lex(stmt)
 	var b strings.Builder
-	last := 0
-	identified := false
+	last, first := 0, 0
+	var st secretState
 	for i, t := range toks {
-		if t.kind == tokSemi {
-			identified = false
+		switch {
+		case t.kind == tokSemi:
+			st, first = secretState{}, i+1
+		case t.kind != tokWord:
+		case t.upper == "IDENTIFIED":
+			st.identified = true
+		case strings.HasSuffix(t.upper, "PASSWORD"):
+			st.password = true
+		case t.upper == "FOR" && i > 0 && toks[i-1].upper == "PASSWORD":
+			st.passwordFor = true
+		case t.upper == "SECRET" && createsSecret(toks[first:i]):
+			st.createSecret = true
 		}
-		if t.kind == tokWord && t.upper == "IDENTIFIED" {
-			identified = true
-		}
-		if t.kind != tokString || !afterSecretKeyword(toks[:i], identified) {
+		if t.kind != tokString || !st.createSecret && !st.after(stmt, toks[:i]) && !redact.Has(stmt[t.start:t.end]) {
 			continue
 		}
 		b.WriteString(stmt[last:t.start])
@@ -632,21 +728,50 @@ func (d Dialect) Redact(stmt string) string {
 	return b.String()
 }
 
-// afterSecretKeyword reports whether the tokens before a string put it in a secret position:
-// PASSWORD 'x', PASSWORD = 'x', PASSWORD('x'), or BY 'x' after IDENTIFIED.
-func afterSecretKeyword(before []token, identified bool) bool {
+// secretState is what Redact has seen so far in one statement.
+type secretState struct {
+	identified   bool // IDENTIFIED BY 'x'
+	password     bool // a word ending in PASSWORD, so REPLACE 'old' gives the current one
+	passwordFor  bool // SET PASSWORD FOR user = 'x'
+	createSecret bool // DuckDB's CREATE SECRET, whose every literal may be a key
+}
+
+// after reports whether the tokens before a string put it in a secret position: PASSWORD 'x',
+// SOURCE_PASSWORD = 'x', PASSWORD('x'), BY 'x' after IDENTIFIED, REPLACE 'old', or = 'x' after
+// PASSWORD FOR.
+func (st secretState) after(stmt string, before []token) bool {
 	i := len(before) - 1
 	if i >= 0 && before[i].kind == tokOther {
+		if st.passwordFor && stmt[before[i].start:before[i].end] == "=" {
+			return true
+		}
 		i--
 	}
 	if i < 0 || before[i].kind != tokWord {
 		return false
 	}
-	switch before[i].upper {
-	case "PASSWORD":
+	w := before[i].upper
+	switch {
+	case strings.HasSuffix(w, "PASSWORD"):
 		return true
-	case "BY", "AS":
-		return identified
+	case w == "BY", w == "AS":
+		return st.identified
+	case w == "REPLACE":
+		return st.identified || st.password
 	}
 	return false
+}
+
+// createsSecret reports whether the words before SECRET start CREATE [OR REPLACE]
+// [PERSISTENT | TEMPORARY] SECRET.
+func createsSecret(before []token) bool {
+	if len(before) == 0 || before[0].upper != "CREATE" {
+		return false
+	}
+	for _, t := range before[1:] {
+		if t.kind != tokWord || !slices.Contains([]string{"OR", "REPLACE", "PERSISTENT", "TEMPORARY", "TEMP"}, t.upper) {
+			return false
+		}
+	}
+	return true
 }

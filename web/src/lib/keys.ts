@@ -36,11 +36,17 @@ export function followFilters(fk: ForeignKey, names: string[], row: Cell[]): Fil
 
 /**
  * The declared type of each column from the layout, such as numeric(4,2) or an enum's name,
- * in place of the type a result reports.
+ * in place of the type a result reports, and whether the database computes the column.
  */
 export function withLayoutTypes(fields: Field[], layout: Field[]): Field[] {
-	const declared = new Map(layout.filter((f) => f.type).map((f) => [f.name, f.type]));
-	return fields.map((f) => (declared.has(f.name) ? { ...f, type: declared.get(f.name) } : f));
+	const declared = new Map(layout.map((f) => [f.name, f]));
+	return fields.map((f) => {
+		const d = declared.get(f.name);
+		if (!d?.type && !d?.generated) return f;
+		const out = { ...f, type: d.type ?? f.type };
+		if (d.generated) out.generated = true;
+		return out;
+	});
 }
 
 const flat = (c: Cell) => (typeof c === 'object' && c !== null && 'b64' in c ? `\\x${c.b64}` : cellSource(c)).replace(/[\t\r\n]+/g, ' ');

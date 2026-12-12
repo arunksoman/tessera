@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { setSignedOutHandler, type Profile } from '#lib/api.ts';
 	import BrowseTab from '#lib/components/BrowseTab.svelte';
+	import Confirm from '#lib/components/Confirm.svelte';
 	import ConnectionForm from '#lib/components/ConnectionForm.svelte';
 	import Sidebar from '#lib/components/Sidebar.svelte';
 	import Icon from '#lib/components/Icon.svelte';
@@ -18,8 +19,28 @@
 
 	setSignedOutHandler(() => (app.signedOut = true));
 	$effect(() => {
-		app.load().then(() => (loaded = true));
+		app.load().then(() => {
+			if (!app.loadError) app.restoreTabs();
+			loaded = true;
+		});
 	});
+	// Nothing is saved until what an earlier page saved was read.
+	const keep = $derived(loaded && !app.loadError ? app.snapshot() : '');
+	$effect(() => {
+		const saved = keep;
+		if (!saved) return;
+		const t = setTimeout(() => app.saveTabs(saved), 300);
+		return () => clearTimeout(t);
+	});
+
+	function beforeunload(e: BeforeUnloadEvent) {
+		if (app.risky()) e.preventDefault();
+	}
+
+	function pagehide() {
+		if (keep) app.saveTabs(keep);
+		app.leave();
+	}
 
 	const tab = $derived(app.activeTab);
 	const tabProfile = $derived(tab ? app.profile(tab.profile) : undefined);
@@ -27,13 +48,13 @@
 
 	// Keys from design.md section 12. Alt+T and Alt+W, because browsers keep Ctrl+T and Ctrl+W.
 	function keydown(e: KeyboardEvent) {
-		if (form) return;
+		if (form || app.closing) return;
 		if (e.altKey && !e.ctrlKey && !e.metaKey) {
 			const k = e.key.toLowerCase();
 			if (k === 't') {
 				const p = tab?.profile ?? app.profiles[0]?.name;
 				if (p) app.openSQL(p);
-			} else if (k === 'w' && app.active) app.closeTab(app.active);
+			} else if (k === 'w' && app.active) app.askClose(app.active);
 			else if (e.key === ']') app.cycleTab(1);
 			else if (e.key === '[') app.cycleTab(-1);
 			else return;
@@ -54,7 +75,7 @@
 	}
 </script>
 
-<svelte:window onkeydown={keydown} />
+<svelte:window onkeydown={keydown} onbeforeunload={beforeunload} onpagehide={pagehide} />
 
 {#if app.signedOut}
 	<main class="center">
@@ -102,7 +123,7 @@
 								<span class="kind"><Icon name={{ sql: 'query', browse: 'table', structure: 'wrench' }[t.kind] as 'query'} size={13} /></span>
 								<span class="text">{t.kind === 'sql' ? t.title : `${t.profile} · ${t.title}`}</span>
 							</button>
-							<button class="close" aria-label="Close {t.title}" onclick={() => app.closeTab(t.id)}><Icon name="close" size={13} /></button>
+							<button class="close" aria-label="Close {t.title}" onclick={() => app.askClose(t.id)}><Icon name="close" size={13} /></button>
 						</div>
 					{/each}
 				</div>
@@ -144,6 +165,23 @@
 
 {#if app.dialog}
 	{#key app.dialog}<ObjectDialogs dialog={app.dialog} />{/key}
+{/if}
+
+{#if app.closing}
+	{@const t = app.closing}
+	<Confirm
+		title="Close {t.title}?"
+		profile={t.profile}
+		production={false}
+		action="Close tab"
+		onconfirm={() => {
+			app.closing = null;
+			app.closeTab(t.id);
+		}}
+		oncancel={() => (app.closing = null)}
+	>
+		<p>{app.risks[t.id]}</p>
+	</Confirm>
 {/if}
 
 {#if app.toast}

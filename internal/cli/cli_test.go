@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/arunksoman/tessera/internal/engine"
+	"github.com/arunksoman/tessera/internal/secrets"
+	"github.com/arunksoman/tessera/internal/store"
 	"github.com/arunksoman/tessera/internal/tiles/mysql"
 	"github.com/arunksoman/tessera/internal/tiles/postgres"
 	"github.com/arunksoman/tessera/tile"
@@ -169,6 +171,118 @@ func TestProfileAddWarnsOnWeakTLSAndKeepsNoHistory(t *testing.T) {
 	}
 	r = tess("", "profile", "add", "strong", "--tile", "postgres", "--host", "h")
 	if r.code != 0 || strings.Contains(r.err, "warning") {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// profile add never replaces a profile by accident, and replacing drops the old password, so
+// it cannot be sent to the new host.
+func TestProfileAddOnATakenName(t *testing.T) {
+	dir := env(t)
+	add := func(stdin string, extra ...string) result {
+		args := append([]string{"profile", "add", "dev", "--tile", "postgres", "--tls", "disable"}, extra...)
+		return tess(stdin, args...)
+	}
+	if r := add("hunter2\n", "--host", "old", "--password-stdin"); r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	if r := add("", "--host", "evil"); r.code != exitError || !strings.Contains(r.err, "already exists") || !strings.Contains(r.err, "--replace") {
+		t.Fatalf("%+v", r)
+	}
+	if r := tess("", "profile", "list"); !strings.Contains(r.stdout, "old") || strings.Contains(r.stdout, "evil") {
+		t.Fatalf("profile changed: %+v", r)
+	}
+	if r := add("", "--host", "new", "--replace"); r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	st, vault := openState(t, dir)
+	if pw, err := vault.Get(engine.SecretName("dev", "password")); err != nil || pw != nil {
+		t.Fatalf("the replaced profile's password was kept: %q, %v", pw, err)
+	}
+	if p, _ := st.Profile("dev"); p.Values["host"] != "new" {
+		t.Fatalf("%+v", p)
+	}
+	st.Close()
+}
+
+// profile rm removes every secret of the profile, not only the password, even when the tile
+// that declared them is not loaded.
+func TestProfileRemoveDropsEverySecret(t *testing.T) {
+	dir := env(t)
+	if r := tess("hunter2\n", "profile", "add", "dev", "--tile", "postgres", "--host", "h", "--tls", "disable", "--password-stdin"); r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	st, vault := openState(t, dir)
+	if err := vault.Set(engine.SecretName("dev", "plugin_token"), []byte("tok")); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	if r := tess("", "profile", "rm", "dev"); r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	st, vault = openState(t, dir)
+	defer st.Close()
+	for _, name := range []string{"password", "plugin_token"} {
+		if v, err := vault.Get(engine.SecretName("dev", name)); err != nil || v != nil {
+			t.Fatalf("%s kept: %q, %v", name, v, err)
+		}
+	}
+}
+
+func openState(t *testing.T, dir string) (*store.Store, *secrets.Vault) {
+	t.Helper()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := secrets.MasterKey(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := secrets.OpenVault(dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st, vault
+}
+
+func TestClearHistoryAndAudit(t *testing.T) {
+	dir := env(t)
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"a", "b"} {
+		st.AddHistory(store.HistoryEntry{Profile: p, Statement: "CREATE ROLE x PASSWORD 'old'"})
+		st.AddAudit(store.AuditEntry{Actor: "me", Profile: p, Statement: "CREATE ROLE x PASSWORD 'old'"})
+	}
+	st.Close()
+
+	if r := tess("", "history", "clear", "-c", "a"); r.code != 0 || !strings.Contains(r.stdout, "1 history entries removed") {
+		t.Fatalf("%+v", r)
+	}
+	if r := tess("", "history", "-c", "b"); r.code != 0 || !strings.Contains(r.stdout, "PASSWORD") {
+		t.Fatalf("another profile's history went: %+v", r)
+	}
+	if r := tess("", "history", "clear"); r.code != 0 || !strings.Contains(r.stdout, "1 history entries removed") {
+		t.Fatalf("%+v", r)
+	}
+	// Without a terminal, clearing the audit log needs --yes.
+	if r := tess("", "audit", "clear"); r.code != exitError || !strings.Contains(r.err, "--yes") {
+		t.Fatalf("%+v", r)
+	}
+	if r := tess("", "audit", "verify"); r.code != 0 || r.stdout != "audit log intact: 2 entries\n" {
+		t.Fatalf("%+v", r)
+	}
+	if r := tess("", "audit", "clear", "--yes"); r.code != 0 || !strings.Contains(r.stdout, "2 audit entries removed") {
+		t.Fatalf("%+v", r)
+	}
+	r := tess("", "audit", "verify")
+	if r.code != 0 || !strings.Contains(r.stdout, "audit log intact: 1 entries") || !strings.Contains(r.stdout, "cleared by") ||
+		!strings.Contains(r.stdout, "2 entries removed") {
+		t.Fatalf("%+v", r)
+	}
+	if r := tess("", "audit", "nope"); r.code != exitUsage {
 		t.Fatalf("%+v", r)
 	}
 }

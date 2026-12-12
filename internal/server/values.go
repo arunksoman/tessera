@@ -121,12 +121,14 @@ type fieldJSON struct {
 	Name string `json:"name"`
 	Type string `json:"type,omitempty"`
 	Kind string `json:"kind"`
+	// Generated marks a field the store computes, which the grid does not let you edit.
+	Generated bool `json:"generated,omitempty"`
 }
 
 func encodeFields(fs []tile.Field) []fieldJSON {
 	out := make([]fieldJSON, len(fs))
 	for i, f := range fs {
-		out[i] = fieldJSON{Name: f.Name, Type: f.NativeType, Kind: kindNames[f.Kind]}
+		out[i] = fieldJSON{Name: f.Name, Type: f.NativeType, Kind: kindNames[f.Kind], Generated: f.Generated}
 	}
 	return out
 }

@@ -53,6 +53,7 @@ classDiagram
     ObjectTree ..> KeyDescriber : facet
     ObjectTree ..> Designer : facet
     Session ..> Pinger : facet
+    Session ..> TxReporter : facet
     Tile ..> ConfigWarner : facet
 ```
 
@@ -197,7 +198,7 @@ The engine never looks inside your language; everything it knows comes from here
   | `Risk` | `RiskNone`, `RiskWrite`, or `RiskDestructive` |
   | `ReadOnly` | No write was visible in the text |
   | `Reason` | Why it is risky, shown in confirmation prompts |
-  | `Tx` | `TxBegin`, `TxEnd`, or `TxNone`: the effect on an open transaction, so front-ends can track it |
+  | `Tx` | `TxBegin`, `TxEnd`, or `TxNone`: the effect on an open transaction, used when the session has no `TxReporter` |
   | `Schema` | The statement defines objects. It refreshes the tree and completion, and where `tx.ddl` is unsupported it ends an open transaction. |
 
   Be **default-deny**: unknown statements are writes. Look for writes hidden inside reads, such as a `DELETE` in a CTE. Classification is a guardrail, not a boundary: a called function can still write.
@@ -234,11 +235,16 @@ Implement a facet by adding its methods to the same type. Across the plugin boun
 | `Loader` | conn | `InsertPlan`, `InsertScript` | Import rows, and export them as statements |
 | `Explainer` | conn | `ExplainRequest(stmt, format) Request` | Build a request that plans a statement without running it |
 | `Pinger` | session | `Ping(ctx) error` | Check a long-lived session is still alive |
+| `TxReporter` | session | `InTx(ctx) (bool, error)` | Say whether a transaction is open |
 | `ConfigWarner` | tile | `ConfigWarnings(cfg) []string` | Name weak settings, such as TLS off |
+
+### Transactions
+
+Without `TxReporter` the host follows `Classification.Tx` of statements that succeed, so it misses a transaction the server ends by itself, such as after a deadlock. With it, the host asks after every statement, also one that failed or was cancelled. A transaction that has failed and waits for a rollback counts as open. `InTx` must not change the session. If it returns an error, the host falls back to the classification.
 
 ### Browsing
 
-`Layout` describes an object's `Fields`, its `Key` (empty means records cannot be edited, with a `Note` saying why), an `Estimate` of its size (negative if unknown), a `Paging` mode, and a `Shape`.
+`Layout` describes an object's `Fields`, each with the `Kind` its values have in results, since imports read values by it: binary fields need `KindBytes` so base64 in a file loads as bytes. A field the store computes sets `Generated`, so imports skip it and SQL exports leave it out. It also gives its `Key` (empty means records cannot be edited, with a `Note` saying why), an `Estimate` of its size (negative if unknown), a `Paging` mode, and a `Shape`.
 
 `BrowseRequest` builds the request for one page from a `BrowseQuery`: `Sort` keys, `Filter` conditions (ANDed, with operators `=`, `!=`, `<`, `<=`, `>`, `>=`, `~` for contains, `null`, and `!null`), and the position. It does no I/O. A tile that cannot apply an operator to a field returns an error rather than ignoring it.
 

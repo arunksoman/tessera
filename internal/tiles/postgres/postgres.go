@@ -1,13 +1,16 @@
 // Package postgres is the PostgreSQL tile, built directly on pgconn so values
-// pass through as raw text without per-value decoding.
+// pass through as raw text without per-value decoding. Only bytea is decoded, to its bytes.
 package postgres
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -200,19 +203,36 @@ func (s *session) Close() error {
 	return nil
 }
 
+// InTx reads the status PostgreSQL sends after every statement. A failed transaction is still open.
+func (s *session) InTx(context.Context) (bool, error) {
+	if s.pg == nil || s.pg.IsClosed() {
+		return false, errors.New("postgres: session closed")
+	}
+	return s.pg.TxStatus() != 'I', nil
+}
+
 func (s *session) Execute(ctx context.Context, req tile.Request) (tile.ResultStream, error) {
 	args := make([][]byte, len(req.Args))
 	for i, a := range req.Args {
-		if a.Kind != tile.KindNull {
+		switch a.Kind {
+		case tile.KindNull:
+		case tile.KindBytes:
+			args[i] = append([]byte(`\x`), hex.EncodeToString(a.Raw)...)
+		default:
 			args[i] = a.Raw
 		}
 	}
 	// ExecParams is the extended protocol, so one Request is always exactly one statement.
-	return &stream{ctx: ctx, pg: s.pg, rr: s.pg.ExecParams(ctx, req.Text, args, nil, nil, nil)}, nil
+	return &stream{ctx: ctx, text: req.Text, pg: s.pg, rr: s.pg.ExecParams(ctx, req.Text, args, nil, nil, nil)}, nil
 }
+
+// errRolledBack is the answer to COMMIT in a transaction that has failed. PostgreSQL rolls it back
+// and reports no error, only the tag ROLLBACK.
+var errRolledBack = errors.New("not committed: an earlier statement in this transaction failed, so it was rolled back")
 
 type stream struct {
 	ctx      context.Context
+	text     string
 	pg       *pgconn.PgConn
 	rr       *pgconn.ResultReader
 	fields   []tile.Field
@@ -236,12 +256,12 @@ func (st *stream) Next(context.Context) (tile.Frame, error) {
 		}
 	}
 	if st.pending {
-		return st.batch(), nil
+		return st.batch()
 	}
 	return st.done()
 }
 
-func (st *stream) batch() tile.Frame {
+func (st *stream) batch() (tile.Frame, error) {
 	st.arena, st.cells = st.arena[:0], st.cells[:0]
 	rows := 0
 	for st.pending && rows < batchRows && len(st.arena) < batchBytes {
@@ -250,7 +270,14 @@ func (st *stream) batch() tile.Frame {
 			if v != nil {
 				// Earlier cells keep the old array if append reallocates, so they stay valid.
 				from := len(st.arena)
-				st.arena = append(st.arena, v...)
+				if st.fields[i].Kind == tile.KindBytes {
+					var err error
+					if st.arena, err = appendBytea(st.arena, v); err != nil {
+						return tile.Frame{}, fmt.Errorf("postgres: field %q: %w", st.fields[i].Name, err)
+					}
+				} else {
+					st.arena = append(st.arena, v...)
+				}
 				cell = tile.Value{Kind: st.fields[i].Kind, Raw: st.arena[from:len(st.arena):len(st.arena)]}
 			}
 			st.cells = append(st.cells, cell)
@@ -258,7 +285,37 @@ func (st *stream) batch() tile.Frame {
 		rows++
 		st.pending = st.rr.NextRow()
 	}
-	return tile.Frame{Batch: &tile.Batch{Rows: rows, Cells: st.cells}}
+	return tile.Frame{Batch: &tile.Batch{Rows: rows, Cells: st.cells}}, nil
+}
+
+// appendBytea decodes bytea in text format, hex or the older escape format, onto dst.
+func appendBytea(dst, text []byte) ([]byte, error) {
+	if hx, ok := bytes.CutPrefix(text, []byte(`\x`)); ok {
+		n := len(dst)
+		dst = slices.Grow(dst, len(hx)/2)[:n+len(hx)/2]
+		_, err := hex.Decode(dst[n:], hx)
+		return dst, err
+	}
+	// The escape format, after SET bytea_output = escape: \\ is a backslash, \ooo an octal byte.
+	for i := 0; i < len(text); i++ {
+		switch {
+		case text[i] != '\\':
+			dst = append(dst, text[i])
+		case i+1 < len(text) && text[i+1] == '\\':
+			dst = append(dst, '\\')
+			i++
+		case i+3 < len(text):
+			n, err := strconv.ParseUint(string(text[i+1:i+4]), 8, 8)
+			if err != nil {
+				return dst, fmt.Errorf("bad bytea escape %q", text[i:i+4])
+			}
+			dst = append(dst, byte(n))
+			i += 3
+		default:
+			return dst, errors.New("bytea ends in a backslash")
+		}
+	}
+	return dst, nil
 }
 
 func (st *stream) done() (tile.Frame, error) {
@@ -269,6 +326,12 @@ func (st *stream) done() (tile.Frame, error) {
 			return tile.Frame{}, fmt.Errorf("%w: %v", cause, err)
 		}
 		return tile.Frame{}, err
+	}
+	if tag.String() == "ROLLBACK" {
+		switch sqlish.Postgres.Classify(st.text).Verb {
+		case "COMMIT", "END", "PREPARE":
+			return tile.Frame{}, errRolledBack
+		}
 	}
 	s := &tile.ResultSummary{Tag: tag.String()}
 	if tag.Insert() || tag.Update() || tag.Delete() {
@@ -401,6 +464,16 @@ const (
 		LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
 		WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped
 		ORDER BY a.attnum`
+	// layoutSQL gives each column's type, and the type results report for it: a domain's base type.
+	// shortcut: a domain over a domain gets KindOther; walk typbasetype if one is ever needed.
+	layoutSQL = `SELECT a.attname, format_type(a.atttypid, a.atttypmod), COALESCE(NULLIF(t.typbasetype, 0), a.atttypid), a.attgenerated <> ''
+
+		FROM pg_attribute a
+		JOIN pg_class c ON c.oid = a.attrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		JOIN pg_type t ON t.oid = a.atttypid
+		WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped
+		ORDER BY a.attnum`
 	indexesSQL = `SELECT i.relname, pg_get_indexdef(x.indexrelid)
 		FROM pg_index x
 		JOIN pg_class c ON c.oid = x.indrelid
@@ -512,9 +585,12 @@ var dialect = sqlgen.Dialect{
 	Quote:  func(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` },
 	Mark:   func(i int) string { return "$" + strconv.Itoa(i) },
 	Text:   func(c string) string { return c + "::text" },
+	Exact:  func(c string) string { return c + ` COLLATE "C"` },
 	Like:   "ILIKE",
 	Begin:  "BEGIN",
 	Family: sqlgen.FamilyPostgres,
+	// A GENERATED ALWAYS identity column refuses values without it. It changes nothing else.
+	Override: "OVERRIDING SYSTEM VALUE ",
 }
 
 const (
@@ -537,7 +613,7 @@ func (c *conn) Layout(ctx context.Context, ref tile.ObjectRef) (tile.Layout, err
 		return tile.Layout{}, fmt.Errorf("postgres: cannot browse %v", ref.Path)
 	}
 	schema, name := ref.Path[0].Name, ref.Path[1].Name
-	cols, _, err := c.query(ctx, columnsSQL, schema, name)
+	cols, _, err := c.query(ctx, layoutSQL, schema, name)
 	if err != nil {
 		return tile.Layout{}, err
 	}
@@ -546,7 +622,9 @@ func (c *conn) Layout(ctx context.Context, ref tile.ObjectRef) (tile.Layout, err
 	}
 	l := tile.Layout{Estimate: -1}
 	for _, r := range cols {
-		l.Fields = append(l.Fields, tile.Field{Name: string(r[0]), NativeType: string(r[1])})
+		// Kinds let edits, keys, and filters bind bytes, not text, and imports read values.
+		oid, _ := strconv.ParseUint(string(r[2]), 10, 32)
+		l.Fields = append(l.Fields, tile.Field{Name: string(r[0]), NativeType: string(r[1]), Kind: kindOf(uint32(oid)), Generated: string(r[3]) == "t"})
 	}
 	rows, _, err := c.query(ctx, keysSQL, schema, name)
 	if err != nil {

@@ -23,11 +23,11 @@ const server = (port, tls) => ['--host', '127.0.0.1', '--port', port, '--user', 
 // an integer past JavaScript's safe range that the database keeps exactly.
 const recursive = (from) => `WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM g WHERE n < ${from}) `;
 const databases = {
-  pg: { tile: 'postgres', args: server('55418', 'disable'), txDDL: true, returning: true, many: 'SELECT n FROM generate_series(1, 60000) g(n)' },
-  mysql: { tile: 'mysql', args: server('53384', 'DISABLED'), txDDL: false,
+  pg: { slow: 'SELECT pg_sleep(60)', failedCommit: true, tile: 'postgres', args: server('55418', 'disable'), txDDL: true, returning: true, many: 'SELECT n FROM generate_series(1, 60000) g(n)' },
+  mysql: { slow: 'SELECT SLEEP(60)', tile: 'mysql', args: server('53384', 'DISABLED'), txDDL: false,
     many: `${recursive(300)}SELECT a.n FROM g a, (SELECT n FROM g WHERE n <= 200) b` },
-  mariadb: { tile: 'mysql', args: server('53114', 'DISABLED'), txDDL: false, returning: true, many: 'SELECT seq AS n FROM seq_1_to_60000' },
-  sqlite: { tile: 'sqlite', args: ['--set', `path=${path.join(dir, 'sqltab.db')}`, '--set', 'create=true'], txDDL: true,
+  mariadb: { slow: 'SELECT SLEEP(60)', tile: 'mysql', args: server('53114', 'DISABLED'), txDDL: false, returning: true, many: 'SELECT seq AS n FROM seq_1_to_60000' },
+  sqlite: { slow: `${recursive(1e12)}SELECT count(*) FROM g`, tile: 'sqlite', args: ['--set', `path=${path.join(dir, 'sqltab.db')}`, '--set', 'create=true'], txDDL: true,
     big: '9223372036854775807', returning: true, many: `${recursive(60000)}SELECT n FROM g` }
 };
 const env = { ...process.env, TESSERA_CONFIG_DIR: dir, TESSERA_PASSPHRASE: 'sqltab-check-only' };
@@ -43,6 +43,8 @@ async function check(page, name, db, step) {
   const editor = page.locator('.cm-content');
   const txOpen = page.getByText('transaction open');
   const setSQL = async (sql) => {
+    // Rows show before the run ends, and a tab ignores Run until it has.
+    await page.waitForFunction(() => !document.querySelector('.btn.danger'), null, { timeout: 10000 });
     await editor.click();
     await page.keyboard.press('Control+A');
     await page.keyboard.press('Delete');
@@ -69,7 +71,9 @@ async function check(page, name, db, step) {
   // Opens the export menu from the given control, the Export button by default, and saves label.
   const download = async (label, from = page.getByRole('button', { name: /^Export result/ }), button = 'left') => {
     await from.click({ button });
-    const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('menuitem', { name: label }).click()]);
+    // The name ends the label, so 'CSV' does not also match 'CSV, formulas kept'.
+    const name = typeof label === 'string' ? new RegExp('^' + label + '( |$)') : label;
+    const [file] = await Promise.all([page.waitForEvent('download'), page.getByRole('menuitem', { name }).click()]);
     return readFileSync(await file.path(), 'utf8');
   };
   const probe = async () => {
@@ -112,6 +116,8 @@ async function check(page, name, db, step) {
     await run(`SELECT ${big} AS big, '=1+1' AS f, NULL AS z`);
     const csv = await download('CSV');
     if (csv !== `big,f,z\r\n${big},'=1+1,\r\n`) throw new Error(`CSV: ${JSON.stringify(csv)}`);
+    const kept = await download('CSV, formulas kept');
+    if (kept !== `big,f,z\r\n${big},=1+1,\r\n`) throw new Error(`CSV, formulas kept: ${JSON.stringify(kept)}`);
     const json = await download(/^JSON$/);
     if (!json.includes(`"big":${big}`) || JSON.parse(json)[0].z !== null) throw new Error(`JSON: ${json}`);
     const lines = (await download('JSON Lines')).trim().split('\n');
@@ -134,7 +140,7 @@ async function check(page, name, db, step) {
     const csv = await download('All rows as CSV');
     const lines = csv.trim().split(/\r?\n/).length;
     if (lines !== 60001) throw new Error(`full export has ${lines} lines`);
-    const shown = await download(/^CSV/);
+    const shown = await download(/^CSV( |$)/);
     if (shown.trim().split(/\r?\n/).length !== 50001) throw new Error('plain export changed');
   });
   await step('row cap keeps a write', async () => {
@@ -176,6 +182,77 @@ async function check(page, name, db, step) {
     await txOpen.waitFor({ state: 'detached' });
     await page.getByRole('radio', { name: 'Auto commit' }).click();
     if ((await probe()) !== '17') throw new Error('committed row missing');
+  });
+  await step('manual commit: cancel keeps the transaction', async () => {
+    await run('DELETE FROM sqltab_probe WHERE n > 0');
+    await page.getByRole('radio', { name: 'Manual commit' }).click();
+    await setSQL(`INSERT INTO sqltab_probe VALUES (1); ${db.slow}`);
+    await page.keyboard.press('Control+Enter');
+    // The INSERT has run once its result shows.
+    await page.waitForFunction(() => /1 affected/.test(document.querySelector('.rtab')?.textContent ?? ''), null, { timeout: 10000 });
+    await page.getByRole('button', { name: /Cancel/ }).click();
+    await page.waitForFunction(() => !document.querySelector('.btn.danger'), null, { timeout: 10000 });
+    await txOpen.waitFor({ timeout: 5000 });
+    // A second BEGIN would commit the cancelled run's INSERT on MySQL and MariaDB.
+    if (name !== 'pg') await run('INSERT INTO sqltab_probe VALUES (2)'); // PostgreSQL refuses: the cancel failed it
+    await page.getByRole('button', { name: 'Rollback' }).click();
+    await txOpen.waitFor({ state: 'detached' });
+    await page.getByRole('radio', { name: 'Auto commit' }).click();
+    const p = await probe();
+    if (p !== '7') throw new Error(`the cancelled run's work was committed (${p})`);
+  });
+  await step('failed transaction cannot commit', async () => {
+    if (!db.failedCommit) return;
+    await page.getByRole('radio', { name: 'Manual commit' }).click();
+    await setSQL('INSERT INTO sqltab_probe VALUES (1); SELECT 1 / 0');
+    await page.keyboard.press('Control+Enter');
+    await page.locator('.results .error-box').waitFor();
+    await page.getByRole('button', { name: 'Commit', exact: true }).click();
+    await page.locator('.toast.error').filter({ hasText: 'not committed' }).waitFor({ timeout: 5000 });
+    await txOpen.waitFor({ state: 'detached' });
+    await page.getByRole('radio', { name: 'Auto commit' }).click();
+  });
+  await step('closing a tab asks', async () => {
+    await page.getByRole('radio', { name: 'Manual commit' }).click();
+    await run('INSERT INTO sqltab_probe VALUES (1)');
+    await txOpen.waitFor();
+    const dialog = page.getByRole('dialog');
+    const tabs = await page.locator('.tab').count();
+    await page.locator('.tab.on .close').click();
+    await dialog.getByText('open transaction').waitFor();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    await page.keyboard.press('Alt+w');
+    await dialog.waitFor();
+    await page.keyboard.press('Alt+w');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.waitFor({ state: 'detached' });
+    if ((await page.locator('.tab').count()) !== tabs) throw new Error('the tab closed');
+    await txOpen.waitFor();
+  });
+  await step('reload asks, keeps the text, and rolls back', async () => {
+    await setSQL('SELECT 41 + 1 AS kept');
+    let asked = '';
+    page.once('dialog', (d) => {
+      asked = d.type();
+      d.accept();
+    });
+    await page.reload();
+    if (asked !== 'beforeunload') throw new Error('reload did not ask');
+    await editor.waitFor();
+    if (!/41 \+ 1 AS kept/.test(await editor.innerText())) throw new Error(`text lost: ${await editor.innerText()}`);
+    if (await txOpen.count()) throw new Error('the transaction outlived its page');
+    if ((await page.getByRole('radio', { name: 'Manual commit' }).getAttribute('aria-checked')) !== 'true') throw new Error('commit mode lost');
+    await page.getByRole('radio', { name: 'Auto commit' }).click();
+    // Waits on the old transaction's locks if it is still there.
+    await run('ALTER TABLE sqltab_probe ADD COLUMN m int');
+    if ((await probe()) !== '7') throw new Error('the open transaction was not rolled back');
+    await run('INSERT INTO sqltab_probe (n) VALUES (1)');
+    await page.locator('.tab.on .close').click();
+    if (await page.getByRole('dialog').count()) throw new Error('asked with nothing to lose');
+    await page.getByTitle(`Open a SQL tab on ${name}`).first().click();
+    await editor.waitFor();
+    await run('ALTER TABLE sqltab_probe DROP COLUMN m');
   });
   await step('manual commit: DDL', async () => {
     await page.getByRole('radio', { name: 'Manual commit' }).click();

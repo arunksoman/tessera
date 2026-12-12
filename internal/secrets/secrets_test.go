@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,7 +18,14 @@ import (
 func TestSecretNeverPrints(t *testing.T) {
 	s := New([]byte("hunter2"))
 	var logged bytes.Buffer
-	slog.New(slog.NewTextHandler(&logged, nil)).Info("x", "password", s)
+	// No time: a timestamp such as 15:40:13.104 would match the "104" check below.
+	noTime := func(_ []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey {
+			return slog.Attr{}
+		}
+		return a
+	}
+	slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{ReplaceAttr: noTime})).Info("x", "password", s)
 	js, err := json.Marshal(map[string]Secret{"p": s})
 	if err != nil {
 		t.Fatal(err)
@@ -199,5 +207,31 @@ func TestMasterKeyExplainsNoKeychain(t *testing.T) {
 	_, err := MasterKey(t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), EnvKeyFile) || !strings.Contains(err.Error(), EnvPassphrase) {
 		t.Fatalf("the error must name the fallbacks: %v", err)
+	}
+}
+
+func TestVaultDeletePrefix(t *testing.T) {
+	v, err := OpenVault(t.TempDir(), testKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"dev/password", "dev/token", "dev2/password", "prod/password"} {
+		if err := v.Set(name, []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if names, err := v.Names("dev/"); err != nil || !slices.Equal(names, []string{"dev/password", "dev/token"}) {
+		t.Fatalf("names: %q, %v", names, err)
+	}
+	if err := v.DeletePrefix("dev/"); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := v.Names("dev/"); err != nil || len(names) != 0 {
+		t.Fatalf("names after delete: %q, %v", names, err)
+	}
+	for name, want := range map[string]bool{"dev/password": false, "dev/token": false, "dev2/password": true, "prod/password": true} {
+		if got, err := v.Get(name); err != nil || (got != nil) != want {
+			t.Errorf("%s: %q, %v", name, got, err)
+		}
 	}
 }

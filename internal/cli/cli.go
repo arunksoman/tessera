@@ -31,15 +31,15 @@ const usage = `tess: a universal database client
 
 Usage:
   tess profile add NAME --tile TILE [--host H] [--port N] [--user U] [--database D] [--set KEY=VALUE]...
-                        [--tls MODE] [--env production] [--read-only] [--no-history] [--password-stdin]
+                        [--tls MODE] [--env production] [--read-only] [--no-history] [--password-stdin] [--replace]
   tess profile list
   tess profile rm NAME
   tess connect NAME
   tess tui [NAME]
   tess serve [--addr HOST:PORT] [--tls-cert FILE --tls-key FILE] [--behind-proxy] [--allow-host NAME] [--file-dir DIR] [--no-browser]
   tess query -c NAME [-f table|csv|json] [--yes] [--raw] [--timeout 30s] [SQL]
-  tess history -c NAME [-n 20]
-  tess audit verify
+  tess history -c NAME [-n 20] | clear [-c NAME]
+  tess audit verify | clear [--yes]
   tess plugin install NAME [--from SOURCE] [--sha256 HEX] [--allow-unsigned] [--force [--allow-downgrade]] [--yes] [--serve]
   tess plugin list | remove NAME | verify [NAME] | serve [on|off]
   tess plugin trust PUBLISHER PUBLIC-KEY | untrust PUBLISHER | keys
@@ -248,10 +248,8 @@ func (a *App) profile(args []string) error {
 			return err
 		}
 		defer st.Close()
-		if err := st.DeleteProfile(args[1]); err != nil {
-			return err
-		}
-		return vault.Delete(engine.SecretName(args[1], "password"))
+		// No tile is needed: every secret of the profile goes, whichever plugin it was for.
+		return engine.New(st, vault, actor()).DeleteProfile(args[1])
 	}
 	return usageErr("unknown profile command %q", args[0])
 }
@@ -269,6 +267,7 @@ func (a *App) profileAdd(args []string) error {
 	readOnly := fs.Bool("read-only", false, "refuse writes")
 	noHistory := fs.Bool("no-history", false, "record no statement history; audit still records writes")
 	pwStdin := fs.Bool("password-stdin", false, "read the password from standard input")
+	replace := fs.Bool("replace", false, "replace a profile of the same name, and drop its secrets")
 	extra := map[string]string{}
 	fs.Func("set", "set connection form field `KEY=VALUE`, for fields without a flag; repeatable", func(v string) error {
 		k, val, ok := strings.Cut(v, "=")
@@ -312,17 +311,18 @@ func (a *App) profileAdd(args []string) error {
 		}
 		values[key] = *tlsMode
 	}
+	typed := map[string][]byte{}
 	if *pwStdin {
 		pw, err := a.readSecret()
 		if err != nil {
 			return err
 		}
-		if err := vault.Set(engine.SecretName(rest[0], "password"), pw); err != nil {
-			return err
-		}
+		typed["password"] = pw
 	}
 	p := store.Profile{Name: rest[0], Tile: *tileID, Env: *envTag, ReadOnly: *readOnly, NoHistory: *noHistory, Values: values}
-	if err := st.SaveProfile(p); err != nil {
+	if err := e.SaveProfile(p, store.SaveOptions{Replace: *replace}, typed); errors.Is(err, store.ErrProfileExists) {
+		return fmt.Errorf("%w: pass --replace to replace it, which also drops its saved password", err)
+	} else if err != nil {
 		return err
 	}
 	for _, w := range e.Warnings(p) {
@@ -496,10 +496,15 @@ func (a *App) history(args []string) error {
 	fs := a.flags("history")
 	name := fs.String("c", "", "profile name")
 	n := fs.Int("n", 20, "entries to show")
-	if _, err := parse(fs, args); err != nil {
+	pos, err := parse(fs, args)
+	if err != nil {
 		return err
 	}
-	if *name == "" {
+	clear := slices.Equal(pos, []string{"clear"})
+	if len(pos) > 0 && !clear {
+		return usageErr("history takes -c PROFILE, or clear [-c PROFILE]")
+	}
+	if *name == "" && !clear {
 		return usageErr("history needs -c PROFILE")
 	}
 	st, _, err := a.openStore()
@@ -507,6 +512,14 @@ func (a *App) history(args []string) error {
 		return err
 	}
 	defer st.Close()
+	if clear {
+		removed, err := st.ClearHistory(*name)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(a.Stdout, "%d history entries removed\n", removed)
+		return nil
+	}
 	entries, err := st.History(*name, *n)
 	if err != nil {
 		return err
@@ -546,18 +559,45 @@ func (a *App) tui(args []string) error {
 }
 
 func (a *App) audit(args []string) error {
-	if len(args) != 1 || args[0] != "verify" {
-		return usageErr("audit needs verify")
+	fs := a.flags("audit")
+	yes := fs.Bool("yes", false, "clear without asking")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 || pos[0] != "verify" && pos[0] != "clear" {
+		return usageErr("audit needs verify or clear")
+	}
+	if pos[0] == "clear" && !*yes {
+		if !a.TTY {
+			return errors.New("refusing to clear the audit log without confirmation: run in a terminal or pass --yes")
+		}
+		if !a.ask("Delete every audit entry? verify will report that the log was cleared. [y/N] ") {
+			return engine.ErrDeclined
+		}
 	}
 	st, _, err := a.openStore()
 	if err != nil {
 		return err
 	}
 	defer st.Close()
+	if pos[0] == "clear" {
+		removed, err := st.ClearAudit(actor())
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(a.Stdout, "%d audit entries removed\n", removed)
+		return nil
+	}
 	n, err := st.VerifyAudit()
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(a.Stdout, "audit log intact: %d entries\n", n)
+	if cleared, err := st.AuditCleared(); err != nil {
+		return err
+	} else if cleared != "" {
+		fmt.Fprintf(a.Stdout, "the log was %s\n", cleared)
+	}
 	return nil
 }

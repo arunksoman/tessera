@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/arunksoman/tessera/internal/meta"
+	"github.com/arunksoman/tessera/internal/redact"
 	"github.com/arunksoman/tessera/internal/secrets"
 	"github.com/arunksoman/tessera/internal/store"
 	"github.com/arunksoman/tessera/tile"
@@ -111,32 +113,148 @@ func (e *Engine) Warnings(p store.Profile) []string {
 // Store returns the engine's store, for front-ends that manage profiles.
 func (e *Engine) Store() *store.Store { return e.store }
 
-// SetSecret stores one of a profile's secrets in the vault.
-func (e *Engine) SetSecret(profile, name string, value []byte) error {
-	return e.vault.Set(SecretName(profile, name), value)
-}
-
 // HasSecret reports whether a profile's secret is set, without revealing it.
 func (e *Engine) HasSecret(profile, name string) (bool, error) {
 	v, err := e.vault.Get(SecretName(profile, name))
 	return len(v) > 0, err
 }
 
-// DeleteSecret removes one of a profile's secrets from the vault.
-func (e *Engine) DeleteSecret(profile, name string) error {
-	return e.vault.Delete(SecretName(profile, name))
+// ErrSecretNeeded refuses to keep a saved secret for a profile that now reaches another server.
+var ErrSecretNeeded = errors.New("a saved secret must be entered again")
+
+// sameServerKeys are the settings that can change while a profile still reaches the same
+// server. Tiles name their own fields, so every other setting counts as a server change: a
+// saved password would otherwise be sent to a server it was not given for.
+var sameServerKeys = []string{"create", "database", "user"}
+
+// SameServerKeys returns the settings that can change without a saved secret being entered
+// again, for front-ends that show the rule as a form is filled in.
+func SameServerKeys() []string { return slices.Clone(sameServerKeys) }
+
+// serverChange names the first setting that sends p to another server than old, or returns ""
+// when it reaches the same one. form is p's tile's form.
+func serverChange(old, p store.Profile, form []tile.FormField) string {
+	if old.Tile != p.Tile {
+		return "database type"
+	}
+	empty, secret := map[string]string{}, map[string]bool{}
+	for _, f := range form {
+		secret[f.Name] = f.Type == "secret"
+		// A form shows an empty setting as the default, a bool as false, and an enum as its
+		// first option, and saves what it shows, so those are the same setting.
+		switch {
+		case f.Default != "":
+			empty[f.Name] = f.Default
+		case f.Type == "bool":
+			empty[f.Name] = "false"
+		case f.Type == "enum" && len(f.Options) > 0:
+			empty[f.Name] = f.Options[0]
+		}
+	}
+	value := func(p store.Profile, k string) string {
+		if v := p.Values[k]; v != "" {
+			return v
+		}
+		return empty[k]
+	}
+	keys := slices.Concat(slices.Collect(maps.Keys(old.Values)), slices.Collect(maps.Keys(p.Values)))
+	slices.Sort(keys)
+	for _, k := range keys {
+		if !secret[k] && !slices.Contains(sameServerKeys, k) && value(old, k) != value(p, k) {
+			return k
+		}
+	}
+	return ""
 }
 
-// MoveSecret keeps a secret when a profile is renamed.
-func (e *Engine) MoveSecret(from, to, name string) error {
-	v, err := e.vault.Get(SecretName(from, name))
-	if err != nil || len(v) == 0 {
+// SaveProfile saves a profile and its secrets, for every front-end. secrets holds the ones the
+// user typed; a secret left out keeps the saved one, but only while the profile still reaches
+// the same server: when its tile or any setting outside SameServerKeys changes, a saved secret
+// must be entered again. A profile whose tile is not loaded keeps none, since its secrets
+// cannot be told from its settings. A profile that a rename or Replace takes the name of
+// loses all its secrets, so none of them reach another server.
+func (e *Engine) SaveProfile(p store.Profile, opt store.SaveOptions, secrets map[string][]byte) error {
+	t, loaded := e.tiles[p.Tile]
+	var form, fields []tile.FormField
+	if loaded {
+		form = t.Manifest().ConnForm.Fields
+		for _, f := range form {
+			if f.Type == "secret" {
+				fields = append(fields, f)
+			}
+		}
+	}
+	kept := map[string][]byte{} // saved secrets of the edited profile that stay
+	if opt.From != "" {
+		old, err := e.store.Profile(opt.From)
+		if err != nil {
+			return err
+		}
+		if !loaded {
+			names, err := e.vault.Names(opt.From + "/")
+			if err != nil {
+				return err
+			}
+			for _, n := range names {
+				if n = strings.TrimPrefix(n, opt.From+"/"); len(secrets[n]) == 0 {
+					return fmt.Errorf("%w: %s, because the database type %q is not loaded", ErrSecretNeeded, n, p.Tile)
+				}
+			}
+		}
+		changed := serverChange(old, p, form)
+		for _, f := range fields {
+			if len(secrets[f.Name]) > 0 {
+				continue
+			}
+			v, err := e.vault.Get(SecretName(opt.From, f.Name))
+			if err != nil {
+				return err
+			}
+			if len(v) == 0 {
+				continue
+			}
+			if changed != "" {
+				return fmt.Errorf("%w: %s, because the %s changed", ErrSecretNeeded, f.Label, changed)
+			}
+			kept[f.Name] = v
+		}
+	}
+	if err := e.store.SaveProfile(p, opt); err != nil {
 		return err
 	}
-	if err := e.vault.Set(SecretName(to, name), v); err != nil {
+	if opt.From != p.Name {
+		// A new or renamed profile starts with no secrets: drop any left by a profile it
+		// replaced, then bring the edited profile's along.
+		if err := e.vault.DeletePrefix(p.Name + "/"); err != nil {
+			return err
+		}
+		for name, v := range kept {
+			if err := e.vault.Set(SecretName(p.Name, name), v); err != nil {
+				return err
+			}
+		}
+		if opt.From != "" {
+			if err := e.vault.DeletePrefix(opt.From + "/"); err != nil {
+				return err
+			}
+		}
+	}
+	for name, v := range secrets {
+		if len(v) > 0 {
+			if err := e.vault.Set(SecretName(p.Name, name), v); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// DeleteProfile removes a profile and every secret it has, whether or not its tile is loaded.
+func (e *Engine) DeleteProfile(name string) error {
+	if err := e.store.DeleteProfile(name); err != nil {
 		return err
 	}
-	return e.vault.Delete(SecretName(from, name))
+	return e.vault.DeletePrefix(name + "/")
 }
 
 // Tiles returns the registered tiles sorted by ID.
@@ -172,6 +290,9 @@ type RunOptions struct {
 	Confirm Confirm
 	// Preview shortens large values, for a result shown rather than written out.
 	Preview bool
+	// Begin, if set, is the statement that opens a transaction. A Console runs it first when none is
+	// open, and the sink does not see it.
+	Begin string
 	// OnStop, if set, hears about a Sink's ErrStop. With finishing false the statement is
 	// cancelled. With finishing true it runs to its end while its rows are discarded, because
 	// cancelling it could undo a write or abort the open transaction; the sink still gets
@@ -240,13 +361,13 @@ func (k *Console) runAll(ctx context.Context, stmts []string, classes []tile.Cla
 		if errors.Is(err, ErrStop) {
 			err = nil
 		}
-		if recErr := c.record(lang.Redact(stmt), classes[i], start, rows, affected, err); recErr != nil && err == nil {
+		k.track(ctx, classes[i], err != nil)
+		if recErr := c.record(lang, stmt, classes[i], start, rows, affected, err); recErr != nil && err == nil {
 			err = fmt.Errorf("recording statement: %w", recErr)
 		}
 		if err != nil {
 			return err
 		}
-		k.track(classes[i])
 		if classes[i].Schema && c.meta != nil {
 			c.meta.Invalidate()
 		}
@@ -314,10 +435,11 @@ func execute(ctx context.Context, sess tile.Session, req tile.Request, sink Sink
 }
 
 // record keeps redacted text only, so history and audit never hold a password.
-func (c *Conn) record(redacted string, class tile.Classification, start time.Time, rows, affected int64, runErr error) error {
+func (c *Conn) record(lang tile.Language, stmt string, class tile.Classification, start time.Time, rows, affected int64, runErr error) error {
+	redacted := lang.Redact(stmt)
 	msg := ""
 	if runErr != nil {
-		msg = runErr.Error()
+		msg = storedError(stmt, redacted, runErr.Error())
 	}
 	var err error
 	if !c.profile.NoHistory {
@@ -332,3 +454,28 @@ func (c *Conn) record(redacted string, class tile.Classification, start time.Tim
 		Actor: c.e.actor, Profile: c.profile.Name, Statement: redacted, Rows: affected, Error: msg,
 	}))
 }
+
+// storedError is the error text kept in history and audit. Databases quote the statement in
+// errors, so when redaction hid part of it, or it did not parse and redaction may have missed
+// a secret, quoted text is cut from each line. The caller still gets the whole error.
+func storedError(stmt, redacted, msg string) string {
+	msg = redact.Text(msg)
+	if redacted == stmt && !strings.Contains(strings.ToLower(msg), "syntax") {
+		return msg
+	}
+	lines := strings.Split(msg, "\n")
+	for i, l := range lines {
+		first := strings.IndexAny(l, "'\"`")
+		if first < 0 {
+			continue
+		}
+		last := strings.LastIndexAny(l, "'\"`")
+		if last == first {
+			last = len(l) - 1 // an unclosed quote runs to the end of the line
+		}
+		lines[i] = l[:first] + quotedHidden + l[last+1:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+const quotedHidden = "[quoted text hidden]"

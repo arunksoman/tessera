@@ -4,7 +4,8 @@
 export type Cell = string | null | { b64: string } | Cut;
 /** The start of a large value. handle fetches the whole; without one it cannot be fetched. */
 export type Cut = ({ text: string } | { b64: string }) & { size: number; handle?: string };
-export type Field = { name: string; type?: string; kind: string };
+/** generated marks a column the database computes, which cannot be edited. */
+export type Field = { name: string; type?: string; kind: string; generated?: boolean };
 export type Segment = { kind: string; name: string };
 export type Ref = Segment[];
 
@@ -38,6 +39,8 @@ export type Tile = {
 	/** A plugin's own version and how settled it is; built-in tiles have neither. */
 	version?: string;
 	stability?: 'alpha' | 'beta' | 'stable';
+	/** Settings that can change while a saved secret is kept; any other asks for it again. */
+	sameServer?: string[];
 };
 
 export type Profile = {
@@ -231,8 +234,8 @@ export const api = {
 		return `${conn(profile)}/export?${q}`;
 	},
 	/** A one-time download link that runs a statement again and streams every row. It must only read. */
-	async statementExportURL(profile: string, sql: string, stmt: number, format: ExportFormat, name: string): Promise<string> {
-		const { id } = await call<{ id: string }>('POST', `${conn(profile)}/export`, { sql, stmt, format, name });
+	async statementExportURL(profile: string, sql: string, stmt: number, format: ExportFormat, name: string, neutralize = true): Promise<string> {
+		const { id } = await call<{ id: string }>('POST', `${conn(profile)}/export`, { sql, stmt, format, name, neutralize });
 		return `${conn(profile)}/export/${id}`;
 	},
 	/** Uploads a file as it is; the server streams it into the table in one transaction where it can. */
@@ -243,7 +246,7 @@ export const api = {
 		format: ImportFormat,
 		opts: { emptyNull: boolean; confirm: boolean },
 		signal?: AbortSignal
-	): Promise<{ rows: number }> {
+	): Promise<{ rows: number; skipped?: string[] }> {
 		const q = new URLSearchParams({ ref: JSON.stringify(ref) });
 		if (!opts.emptyNull) q.set('emptyNull', '0');
 		if (opts.confirm) q.set('confirm', '1');
@@ -255,23 +258,28 @@ export const api = {
 			credentials: 'same-origin'
 		}).then((res) => (res.ok ? res.json() : fail(res)));
 	},
+	/** Whether the tab has a transaction open, once a script that was cancelled has stopped. */
+	tabState: (profile: string, tab: string) => call<{ inTx: boolean }>('GET', `${conn(profile)}/tabs/${encodeURIComponent(tab)}`),
+	/** Ends the tab's session, which rolls back an open transaction. Also sent as the page goes away. */
 	closeTab: (profile: string, tab: string) =>
-		call<void>('DELETE', `${conn(profile)}/tabs/${encodeURIComponent(tab)}`).catch(() => {}),
+		fetch(`${conn(profile)}/tabs/${encodeURIComponent(tab)}`, { method: 'DELETE', credentials: 'same-origin', keepalive: true }).catch(() => {}),
 
-	/** Streams a script's results. Aborting the signal cancels the statement on the server. */
+	/**
+	 * Streams a script's results. Aborting the signal cancels the statement on the server. With
+	 * begin, the server first runs it if the tab has no transaction open.
+	 */
 	async exec(
 		profile: string,
 		tab: string,
 		sql: string,
-		confirm: string[],
-		budget: number,
+		opts: { confirm?: string[]; budget: number; begin?: string },
 		onEvent: (e: ExecEvent) => void,
 		signal: AbortSignal
 	): Promise<void> {
 		const res = await fetch(`${conn(profile)}/exec`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ tab, sql, confirm, budget }),
+			body: JSON.stringify({ tab, sql, ...opts }),
 			signal,
 			credentials: 'same-origin'
 		});

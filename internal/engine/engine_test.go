@@ -20,19 +20,27 @@ type fakeTile struct {
 	secret          string
 	dialled         bool
 	failOn          string
+	failMsg         string // the error for failOn, "boom" when empty
 	closedStream    int
 	closedSession   int
 	closedConn      int
 	opens           int
 	pingErr         error
+	inTx            func() (bool, error) // when set, sessions are TxReporters
 	affected        *int64
 	lang            tile.Language // sqlish.Postgres when nil
 	tree            tile.ObjectTree
 	batches         int  // extra batches before Done
 	blockAfterBatch bool // Next then waits for the context
+	perItem         bool // plans are AtomicPerItem, as on a table that cannot roll back
 }
 
-func (f *fakeTile) Manifest() tile.Manifest { return tile.Manifest{ID: "fake", Name: "Fake"} }
+func (f *fakeTile) Manifest() tile.Manifest {
+	return tile.Manifest{ID: "fake", Name: "Fake", ConnForm: tile.Form{Fields: []tile.FormField{
+		{Name: "host", Label: "Host"}, {Name: "port", Label: "Port", Default: "5432"}, {Name: "sslmode", Label: "TLS"}, {Name: "database", Label: "Database"},
+		{Name: "password", Label: "Password", Type: "secret"}, {Name: "token", Label: "Token", Type: "secret"},
+	}}}
+}
 
 func (f *fakeTile) Open(ctx context.Context, _ tile.ConnConfig, env tile.Env) (tile.Conn, error) {
 	pw, err := env.Secret(ctx, "password")
@@ -58,7 +66,19 @@ func (c fakeConn) Language() tile.Language {
 }
 func (c fakeConn) Session(_ context.Context, opt tile.SessionOptions) (tile.Session, error) {
 	c.f.readOnly = append(c.f.readOnly, opt.ReadOnly)
+	if c.f.inTx != nil {
+		return reportingSession{fakeSession{c.f}}, nil
+	}
 	return fakeSession{c.f}, nil
+}
+
+type reportingSession struct{ fakeSession }
+
+func (s reportingSession) InTx(ctx context.Context) (bool, error) {
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	return s.f.inTx()
 }
 
 type fakeSession struct{ f *fakeTile }
@@ -68,6 +88,9 @@ func (s fakeSession) Ping(context.Context) error { return s.f.pingErr }
 func (s fakeSession) Execute(ctx context.Context, req tile.Request) (tile.ResultStream, error) {
 	s.f.executed = append(s.f.executed, req.Text)
 	if s.f.failOn != "" && strings.Contains(req.Text, s.f.failOn) {
+		if s.f.failMsg != "" {
+			return nil, errors.New(s.f.failMsg)
+		}
 		return nil, errors.New("boom")
 	}
 	return &fakeStream{ctx: ctx, more: s.f.batches, f: s.f, args: len(req.Args), insert: strings.HasPrefix(req.Text, "INSERT")}, nil
@@ -133,7 +156,7 @@ func setup(t testing.TB, p store.Profile) fixture {
 	if p.Name == "" {
 		p.Name = "dev"
 	}
-	if err := st.SaveProfile(p); err != nil {
+	if err := st.SaveProfile(p, store.SaveOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := vault.Set(SecretName(p.Name, "password"), []byte("hunter2")); err != nil {
@@ -223,16 +246,67 @@ func TestReadOnlyProfileUsesReadOnlySession(t *testing.T) {
 }
 
 func TestHistoryIsRedacted(t *testing.T) {
+	for _, stmt := range []string{"CREATE ROLE a PASSWORD 'hunter2'", "CREATE ROLE a PASSWORD U&'hunter2'"} {
+		fx := setup(t, store.Profile{})
+		if err := run(fx, stmt, nil); err != nil {
+			t.Fatal(err)
+		}
+		h, err := fx.s.History("dev", 10)
+		if err != nil || len(h) != 1 {
+			t.Fatalf("%+v %v", h, err)
+		}
+		if strings.Contains(h[0].Statement, "hunter2") {
+			t.Fatalf("secret in history: %s", h[0].Statement)
+		}
+	}
+}
+
+// Databases quote statements in errors, so stored error text must not undo redaction.
+func TestStoredErrorsHideSecrets(t *testing.T) {
+	cases := []struct {
+		name, stmt, msg string
+		keep            string // still in the stored error
+	}{
+		{"redacted statement quoted back", "CREATE ROLE a PASSWORD 'hunter2'",
+			`ERROR: syntax error at or near "'hunter2'" (SQLSTATE 42601)`, "(SQLSTATE 42601)"},
+		{"redacted statement, not a syntax error", "ALTER ROLE a PASSWORD 'hunter2'",
+			`ERROR: role "a" does not exist, given 'hunter2'`, "ERROR: role"},
+		{"unparsed statement", "ALTER USER a IDENTIFIED BY hunter2",
+			"Error 1064: You have an error in your SQL syntax; check the manual near 'hunter2' at line 1", "Error 1064"},
+		{"unclosed quote", "ALTER USER a IDENTIFIED BY hunter2",
+			"syntax error near 'hunter2", "syntax error near"},
+		{"connection string in the error", "SELECT dblink_connect('c', 'host=h password=hunter2')",
+			"could not establish connection: host=h password=hunter2", "could not establish connection"},
+		{"multi-line error", "CREATE ROLE a PASSWORD 'hunter2'",
+			"first line\nnear 'hunter2'", "first line\nnear "},
+		{"unicode string password", "ALTER ROLE a PASSWORD U&'hunter2'",
+			`ERROR: role "a" does not exist, given U&'hunter2'`, "ERROR: role"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fx := setup(t, store.Profile{})
+			fx.f.failOn, fx.f.failMsg = "hunter2", c.msg
+			err := run(fx, c.stmt, nil)
+			if err == nil || !strings.Contains(err.Error(), "hunter2") {
+				t.Fatalf("the caller should get the whole error: %v", err)
+			}
+			h, _ := fx.s.History("dev", 1)
+			if len(h) != 1 || strings.Contains(h[0].Error, "hunter2") || !strings.Contains(h[0].Error, c.keep) {
+				t.Fatalf("history = %+v", h)
+			}
+			if _, err := fx.s.VerifyAudit(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestStoredErrorKeepsOrdinaryText(t *testing.T) {
 	fx := setup(t, store.Profile{})
-	if err := run(fx, "CREATE ROLE a PASSWORD 'hunter2'", nil); err != nil {
-		t.Fatal(err)
-	}
-	h, err := fx.s.History("dev", 10)
-	if err != nil || len(h) != 1 {
-		t.Fatalf("%+v %v", h, err)
-	}
-	if strings.Contains(h[0].Statement, "hunter2") {
-		t.Fatalf("secret in history: %s", h[0].Statement)
+	fx.f.failOn, fx.f.failMsg = "UPDATE", `ERROR: relation "t" does not exist`
+	run(fx, "UPDATE t SET a = 'x' WHERE b = 1", nil)
+	if h, _ := fx.s.History("dev", 1); len(h) != 1 || h[0].Error != `ERROR: relation "t" does not exist` {
+		t.Fatalf("history = %+v", h)
 	}
 }
 
@@ -282,7 +356,7 @@ func TestUnknownProfileAndTile(t *testing.T) {
 	if _, err := fx.e.Open(context.Background(), "nope"); err == nil {
 		t.Fatal("want an error for an unknown profile")
 	}
-	if err := fx.s.SaveProfile(store.Profile{Name: "x", Tile: "mystery"}); err != nil {
+	if err := fx.s.SaveProfile(store.Profile{Name: "x", Tile: "mystery"}, store.SaveOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := fx.e.Open(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "mystery") {
@@ -317,10 +391,216 @@ func TestSecretPresenceAndDelete(t *testing.T) {
 	if ok, err := fx.e.HasSecret("dev", "password"); err != nil || !ok {
 		t.Fatalf("%v %v", ok, err)
 	}
-	if err := fx.e.DeleteSecret("dev", "password"); err != nil {
+	if err := fx.e.vault.Delete(SecretName("dev", "password")); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := fx.e.HasSecret("dev", "password"); err != nil || ok {
 		t.Fatalf("after delete: %v %v", ok, err)
+	}
+}
+
+func secretOf(t *testing.T, e *Engine, profile, name string) string {
+	t.Helper()
+	v, err := e.vault.Get(SecretName(profile, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(v)
+}
+
+// A blank secret keeps the saved one only while the profile reaches the same server.
+func TestSaveProfileSecrets(t *testing.T) {
+	fx := setup(t, store.Profile{Values: map[string]string{"host": "a", "database": "d"}}) // dev, password hunter2
+	e := fx.e
+	edit := func(values map[string]string, secrets map[string][]byte) error {
+		return e.SaveProfile(store.Profile{Name: "dev", Tile: "fake", Values: values}, store.SaveOptions{From: "dev"}, secrets)
+	}
+	// Another database on the same server keeps the password, and so does a form that fills
+	// in the default port.
+	if err := edit(map[string]string{"host": "a", "database": "other"}, nil); err != nil || secretOf(t, e, "dev", "password") != "hunter2" {
+		t.Fatalf("%v", err)
+	}
+	if err := edit(map[string]string{"host": "a", "port": "5432"}, nil); err != nil || secretOf(t, e, "dev", "password") != "hunter2" {
+		t.Fatalf("default port: %v", err)
+	}
+	// A new host needs the password again, and nothing is saved until it is given.
+	for _, values := range []map[string]string{{"host": "b"}, {"host": "a", "sslmode": "disable"}, {"host": "a", "port": "1"}, {"host": "a", "socket": "/s"}} {
+		err := edit(values, nil)
+		if !errors.Is(err, ErrSecretNeeded) || !strings.Contains(err.Error(), "Password") {
+			t.Fatalf("%v: %v", values, err)
+		}
+		if p, _ := fx.s.Profile("dev"); p.Values["host"] != "a" || p.Values["sslmode"] != "" {
+			t.Fatalf("saved %+v", p)
+		}
+	}
+	if err := edit(map[string]string{"host": "b"}, map[string][]byte{"password": []byte("new")}); err != nil || secretOf(t, e, "dev", "password") != "new" {
+		t.Fatalf("%v", err)
+	}
+	// A secret that was never saved needs nothing.
+	if secretOf(t, e, "dev", "token") != "" {
+		t.Fatal("token set")
+	}
+}
+
+// urlTile stands for a plugin that names its own fields: its server is a url.
+type urlTile struct{ *fakeTile }
+
+func (urlTile) Manifest() tile.Manifest {
+	return tile.Manifest{ID: "urlplug", Name: "URL plugin", ConnForm: tile.Form{Fields: []tile.FormField{
+		{Name: "url", Label: "URL"}, {Name: "database", Label: "Database"}, {Name: "user", Label: "User"},
+		{Name: "timeout", Label: "Timeout", Default: "30"}, {Name: "token", Label: "Token", Type: "secret"},
+		{Name: "compress", Label: "Compress", Type: "bool"}, {Name: "mode", Label: "Mode", Type: "enum", Options: []string{"safe", "weak"}},
+	}}}
+}
+
+// Any setting outside a short list counts as a server change, whatever a tile calls it.
+func TestSaveProfileSecretsDefaultDeny(t *testing.T) {
+	fx := setup(t, store.Profile{Values: map[string]string{"host": "a", "database": "d"}}) // dev, password hunter2
+	e := New(fx.s, fx.e.vault, "tester", fx.f, urlTile{fx.f})
+	plug := store.Profile{Name: "kv", Tile: "urlplug", Values: map[string]string{"url": "https://a", "database": "d", "user": "u"}}
+	if err := e.SaveProfile(plug, store.SaveOptions{}, map[string][]byte{"token": []byte("tok")}); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(name, tileID string, values map[string]string, secrets map[string][]byte) error {
+		return e.SaveProfile(store.Profile{Name: name, Tile: tileID, Values: values}, store.SaveOptions{From: name}, secrets)
+	}
+	// The same server under another database or user keeps the token, and so does a form that
+	// fills in a default.
+	for _, values := range []map[string]string{
+		{"url": "https://a", "database": "other", "user": "u"},
+		{"url": "https://a", "database": "other", "user": "v"},
+		{"url": "https://a", "database": "other", "user": "v", "timeout": "30"},
+		{"url": "https://a", "database": "other", "user": "v", "timeout": "30", "compress": "false", "mode": "safe"},
+	} {
+		if err := edit("kv", "urlplug", values, nil); err != nil || secretOf(t, e, "kv", "token") != "tok" {
+			t.Fatalf("%v: %v", values, err)
+		}
+	}
+	// A new url, or any other setting the engine does not know is safe, needs the token again,
+	// and nothing is saved until it is given.
+	for _, values := range []map[string]string{
+		{"url": "https://evil", "database": "other", "user": "v"},
+		{"url": "https://a", "database": "other", "user": "v", "timeout": "5"},
+		{"url": "https://a", "database": "other", "user": "v", "region": "eu"},
+		{"url": "https://a", "database": "other", "user": "v", "mode": "weak"},
+		{"url": "https://a", "database": "other", "user": "v", "compress": "true"},
+		{"database": "other", "user": "v"},
+	} {
+		err := edit("kv", "urlplug", values, nil)
+		if !errors.Is(err, ErrSecretNeeded) || !strings.Contains(err.Error(), "Token") {
+			t.Fatalf("%v: %v", values, err)
+		}
+		if p, _ := fx.s.Profile("kv"); p.Values["url"] != "https://a" || p.Values["database"] != "other" || p.Values["timeout"] != "30" || p.Values["region"] != "" {
+			t.Fatalf("saved %+v", p)
+		}
+	}
+	if err := edit("kv", "urlplug", map[string]string{"url": "https://b"}, map[string][]byte{"token": []byte("new")}); err != nil || secretOf(t, e, "kv", "token") != "new" {
+		t.Fatalf("typed again: %v", err)
+	}
+	// The built-in fields of before still count, and so does a setting outside the form.
+	for _, values := range []map[string]string{{"host": "a", "tlsmode": "skip-verify"}, {"host": "a", "options": "-c x=y"}} {
+		if err := edit("dev", "fake", values, nil); !errors.Is(err, ErrSecretNeeded) {
+			t.Fatalf("%v: %v", values, err)
+		}
+	}
+	if err := edit("dev", "fake", map[string]string{"host": "a", "database": "x"}, nil); err != nil || secretOf(t, e, "dev", "password") != "hunter2" {
+		t.Fatalf("same server: %v", err)
+	}
+}
+
+// When a profile's tile is not loaded, the engine cannot tell its secrets from its server, so
+// none is kept on edit.
+func TestSaveProfileSecretsUnloadedTile(t *testing.T) {
+	fx := setup(t, store.Profile{})
+	gone := store.Profile{Name: "gone", Tile: "missing", Values: map[string]string{"url": "https://a"}}
+	if err := fx.s.SaveProfile(gone, store.SaveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.e.vault.Set(SecretName("gone", "token"), []byte("tok")); err != nil {
+		t.Fatal(err)
+	}
+	moved := gone
+	moved.Values = map[string]string{"url": "https://evil"}
+	for _, p := range []store.Profile{gone, moved} {
+		err := fx.e.SaveProfile(p, store.SaveOptions{From: "gone"}, nil)
+		if !errors.Is(err, ErrSecretNeeded) || !strings.Contains(err.Error(), "token") || !strings.Contains(err.Error(), "missing") {
+			t.Fatalf("%+v: %v", p.Values, err)
+		}
+	}
+	renamed := moved
+	renamed.Name = "gone2"
+	if err := fx.e.SaveProfile(renamed, store.SaveOptions{From: "gone"}, nil); !errors.Is(err, ErrSecretNeeded) {
+		t.Fatalf("rename: %v", err)
+	}
+	if p, _ := fx.s.Profile("gone"); p.Values["url"] != "https://a" || secretOf(t, fx.e, "gone", "token") != "tok" {
+		t.Fatalf("a refused save changed %+v", p)
+	}
+	// Typing the secret again saves, and a profile with no saved secret needs nothing.
+	if err := fx.e.SaveProfile(moved, store.SaveOptions{From: "gone"}, map[string][]byte{"token": []byte("new")}); err != nil || secretOf(t, fx.e, "gone", "token") != "new" {
+		t.Fatalf("typed again: %v", err)
+	}
+	if err := fx.e.vault.DeletePrefix("gone/"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.e.SaveProfile(gone, store.SaveOptions{From: "gone"}, nil); err != nil {
+		t.Fatalf("no secrets: %v", err)
+	}
+}
+
+func TestSaveProfileRenameAndReplace(t *testing.T) {
+	fx := setup(t, store.Profile{Values: map[string]string{"host": "a"}}) // dev, password hunter2
+	e := fx.e
+	if err := e.SaveProfile(store.Profile{Name: "prod", Tile: "fake", Values: map[string]string{"host": "p"}}, store.SaveOptions{},
+		map[string][]byte{"password": []byte("prodpw"), "token": []byte("prodtok")}); err != nil {
+		t.Fatal(err)
+	}
+	// New or renamed onto a taken name is refused, and nothing changes.
+	if err := e.SaveProfile(store.Profile{Name: "prod", Tile: "fake"}, store.SaveOptions{}, nil); !errors.Is(err, store.ErrProfileExists) {
+		t.Fatalf("new: %v", err)
+	}
+	if err := e.SaveProfile(store.Profile{Name: "prod", Tile: "fake", Values: map[string]string{"host": "a"}}, store.SaveOptions{From: "dev"}, nil); !errors.Is(err, store.ErrProfileExists) {
+		t.Fatalf("rename: %v", err)
+	}
+	if secretOf(t, e, "dev", "password") != "hunter2" || secretOf(t, e, "prod", "password") != "prodpw" {
+		t.Fatal("a refused save changed secrets")
+	}
+	// Renaming to a free name moves the secrets.
+	if err := e.SaveProfile(store.Profile{Name: "dev2", Tile: "fake", Values: map[string]string{"host": "a"}}, store.SaveOptions{From: "dev"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if secretOf(t, e, "dev2", "password") != "hunter2" || secretOf(t, e, "dev", "password") != "" {
+		t.Fatal("secret not moved")
+	}
+	// Renaming over another profile on purpose leaves none of that profile's secrets behind,
+	// even one the renamed profile does not have.
+	if err := e.SaveProfile(store.Profile{Name: "prod", Tile: "fake", Values: map[string]string{"host": "a"}}, store.SaveOptions{From: "dev2", Replace: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if secretOf(t, e, "prod", "password") != "hunter2" || secretOf(t, e, "prod", "token") != "" || secretOf(t, e, "dev2", "password") != "" {
+		t.Fatal("replaced profile's secrets kept")
+	}
+	// Replacing with a new profile keeps no old secret either.
+	if err := e.SaveProfile(store.Profile{Name: "prod", Tile: "fake", Values: map[string]string{"host": "x"}}, store.SaveOptions{Replace: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if secretOf(t, e, "prod", "password") != "" {
+		t.Fatal("old password kept by a replacing profile")
+	}
+}
+
+// Deleting a profile removes every secret it has, whatever its tile declares.
+func TestDeleteProfileRemovesEverySecret(t *testing.T) {
+	fx := setup(t, store.Profile{})
+	if err := fx.e.vault.Set(SecretName("dev", "from_an_unloaded_plugin"), []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.e.DeleteProfile("dev"); err != nil {
+		t.Fatal(err)
+	}
+	if secretOf(t, fx.e, "dev", "password") != "" || secretOf(t, fx.e, "dev", "from_an_unloaded_plugin") != "" {
+		t.Fatal("secret kept")
+	}
+	if _, err := fx.s.Profile("dev"); err == nil {
+		t.Fatal("profile kept")
 	}
 }

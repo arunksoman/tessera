@@ -53,7 +53,14 @@ Not tested: `PREFERRED` falling back to a server without TLS, encrypted client k
 - **Cancel:** `KILL QUERY` on a second connection. Closing the client socket is not enough on MySQL: the statement would keep running.
 - **Read-only:** sessions set `SET SESSION TRANSACTION READ ONLY`.
 - **Sessions** are discarded when they close rather than reset, so `sql_mode`, `FOREIGN_KEY_CHECKS`, `USE`, user variables, temporary tables, and `GET_LOCK` never reach the next session. Each SQL tab and each page of a browsed table connects anew, which takes a few milliseconds on a local server.
+- **Transactions:** the transaction badge follows the server's own status, so it knows when a deadlock rolled the transaction back.
 - **Scripts:** `DELIMITER` lines work as in the `mysql` client, for procedure and trigger bodies.
+
+Browsing shows `FLOAT` and `DOUBLE` values as the server's text for their exact value, so a `DOUBLE` shows as `1e20` or `0.1`. `FLOAT` is single precision, and the `mysql` client rounds it to six digits, which hides the value it holds: a `FLOAT` set to `0.1` shows as `0.10000000149011612`. Showing the whole value lets an edit check against it and lets pages sorted by that column continue exactly.
+
+### Tables without transactions
+
+MyISAM, Aria, MEMORY, and other engines without transactions cannot roll back. On such a table, edits and imports apply one statement at a time: the edit preview says so, and when a change conflicts or an import fails, the message says which changes or how many records before it stay applied. An import sends up to 500 records per `INSERT`, and when the server refuses one, MySQL keeps the records of that statement before the bad one, so the message says that some of the failing batch may stay too. tess reads the table's engine, through `information_schema.ENGINES`, each time it plans an edit or an import batch, so a table changed with `ALTER TABLE ... ENGINE` is planned for its new engine. A view, or a table whose engine cannot be read, counts as unable to roll back.
 
 ## Hardening
 

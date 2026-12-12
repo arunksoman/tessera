@@ -338,6 +338,9 @@ type Field struct {
 	Name       string    `json:"name"`
 	NativeType string    `json:"native_type,omitempty"`
 	Kind       ValueKind `json:"kind"`
+	// Generated marks a layout field whose value the store computes, so an insert must leave
+	// it out. Result schemas leave it unset.
+	Generated bool `json:"generated,omitempty"`
 }
 
 // Batch has len(Fields)*Rows cells. Raw bytes are valid only until the next call to Next.
@@ -440,6 +443,14 @@ type Classification struct {
 // Pinger is an optional Session facet: long-lived sessions check they are still alive.
 type Pinger interface {
 	Ping(ctx context.Context) error
+}
+
+// TxReporter is an optional Session facet for stores that know whether the session has an open
+// transaction, including one that has failed and waits for a rollback. It is asked between
+// statements, also after one that failed or was cancelled, and must not change the session.
+// Without it, the host follows Classification.Tx, which misses a transaction the server ends.
+type TxReporter interface {
+	InTx(ctx context.Context) (bool, error)
 }
 
 // Browser is an optional Conn facet for paging through one object's records.

@@ -767,6 +767,8 @@ func (m *Model) editCell(t *tab, g *grid) {
 	case t.cs.profile.ReadOnly:
 		m.setStatus("this connection is read-only", true)
 	case len(g.rows) == 0:
+	case g.fields[g.col].Generated:
+		m.setStatus(g.fields[g.col].Name+" is generated: the database computes it, so it cannot be edited", true)
 	default:
 		if v := g.rows[g.row][g.col]; v.Truncated && v.FullSize > maxEdit {
 			m.setStatus(fmt.Sprintf("this value is %d bytes, too large to edit here; use an UPDATE in the editor", v.FullSize), true)

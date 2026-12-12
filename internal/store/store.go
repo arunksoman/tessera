@@ -13,10 +13,10 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/arunksoman/tessera/internal/statefile"
 	_ "modernc.org/sqlite"
 )
 
@@ -74,21 +74,15 @@ type PluginSettings struct {
 
 // PluginSettings returns the plugin configuration.
 func (s *Store) PluginSettings() (PluginSettings, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	c, err := s.loadConfig()
 	return c.Plugins, err
 }
 
 func (s *Store) SavePluginSettings(v PluginSettings) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c, err := s.loadConfig()
-	if err != nil {
-		return err
-	}
-	c.Plugins = v
-	return s.saveConfig(c)
+	return s.updateConfig(func(c *config) error {
+		c.Plugins = v
+		return nil
+	})
 }
 
 // Settings are app-wide preferences.
@@ -102,8 +96,6 @@ const DefaultHistoryKeep = 10000
 
 // Settings returns the saved preferences with defaults filled in.
 func (s *Store) Settings() (Settings, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	c, err := s.loadConfig()
 	if err != nil {
 		return Settings{}, err
@@ -115,20 +107,22 @@ func (s *Store) Settings() (Settings, error) {
 }
 
 func (s *Store) SaveSettings(v Settings) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c, err := s.loadConfig()
-	if err != nil {
-		return err
-	}
-	c.Settings = v
-	return s.saveConfig(c)
+	return s.updateConfig(func(c *config) error {
+		c.Settings = v
+		return nil
+	})
 }
 
 type Store struct {
 	dir string
 	db  *sql.DB
-	mu  sync.Mutex
+}
+
+// lockWrites takes the lock on state.db that every tess process holds while it writes there.
+// SQLite's own busy wait retries by sleeping, so under load a writer can lose every retry to
+// another process and fail; the file lock makes writers wait their turn instead.
+func (s *Store) lockWrites() (unlock func() error, err error) {
+	return statefile.Lock(filepath.Join(s.dir, stateFile))
 }
 
 var migrations = []string{
@@ -160,12 +154,16 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	path := filepath.Join(dir, stateFile)
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	// Every transaction takes the write lock when it begins: a deferred one that reads and then
+	// writes, as AddAudit does, fails at once when another writer got there in between.
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?_pragma=busy_timeout(10000)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
+	// One connection: writers in this process queue for it in turn; see lockWrites for others.
+	db.SetMaxOpenConns(1)
 	s := &Store{dir: dir, db: db}
-	if err := s.migrate(); err != nil {
+	if err := s.setUp(path); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -179,67 +177,141 @@ func (s *Store) Close() error { return s.db.Close() }
 // Dir returns the directory holding this store's files.
 func (s *Store) Dir() string { return s.dir }
 
-func (s *Store) migrate() error {
-	var version int
-	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+// setUp switches the file to WAL and migrates it, under a lock other tess processes respect.
+// SQLite answers a concurrent switch to WAL with "database is locked" at once, without waiting
+// for the busy timeout, so two processes started together would otherwise fail.
+func (s *Store) setUp(path string) error {
+	unlock, err := statefile.Lock(path)
+	if err != nil {
 		return err
 	}
-	for ; version < len(migrations); version++ {
-		tx, err := s.db.Begin()
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(migrations[version]); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("migration %d: %w", version+1, err)
-		}
-		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, version+1)); err != nil {
-			tx.Rollback()
-			return err
-		}
-		if err := tx.Commit(); err != nil {
-			return err
-		}
+	defer unlock()
+	// The mode is kept in the file, so later connections need not set it.
+	if _, err := s.db.Exec(`PRAGMA journal_mode = WAL`); err != nil {
+		return err
 	}
-	return nil
+	return s.migrate()
 }
 
+// migrate reads the version inside each write transaction, so that even without the lock, a
+// process that migrated first is not migrated over again.
+func (s *Store) migrate() error {
+	for {
+		done, err := s.migrateOne()
+		if done || err != nil {
+			return err
+		}
+	}
+}
+
+func (s *Store) migrateOne() (done bool, err error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var version int
+	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return false, err
+	}
+	if version >= len(migrations) {
+		return true, nil
+	}
+	if _, err := tx.Exec(migrations[version]); err != nil {
+		return false, fmt.Errorf("migration %d: %w", version+1, err)
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, version+1)); err != nil {
+		return false, err
+	}
+	return false, tx.Commit()
+}
+
+// loadConfig reads config.toml under the lock, because on Windows a reader holding the file
+// open makes a writer's rename fail.
 func (s *Store) loadConfig() (config, error) {
+	unlock, err := statefile.Lock(s.configPath())
+	if err != nil {
+		return config{}, err
+	}
+	defer unlock()
+	c, _, err := s.readConfig()
+	return c, err
+}
+
+func (s *Store) configPath() string { return filepath.Join(s.dir, configFile) }
+
+// readConfig also returns the keys this version does not know.
+func (s *Store) readConfig() (config, []string, error) {
 	c := config{Profiles: map[string]Profile{}}
-	raw, err := os.ReadFile(filepath.Join(s.dir, configFile))
+	raw, err := os.ReadFile(s.configPath())
 	if errors.Is(err, fs.ErrNotExist) {
-		return c, nil
+		return c, nil, nil
 	}
 	if err != nil {
-		return c, err
+		return c, nil, err
 	}
-	if err := toml.Unmarshal(raw, &c); err != nil {
-		return c, fmt.Errorf("%s: %w", configFile, err)
+	md, err := toml.Decode(string(raw), &c)
+	if err != nil {
+		return c, nil, fmt.Errorf("%s: %w", configFile, err)
 	}
 	if c.Profiles == nil {
 		c.Profiles = map[string]Profile{}
 	}
-	return c, nil
+	var unknown []string
+	for _, k := range md.Undecoded() {
+		unknown = append(unknown, k.String())
+	}
+	return c, unknown, nil
 }
 
-func (s *Store) saveConfig(c config) error {
+// updateConfig reads config.toml, changes it, and writes it back while holding a lock that
+// other tess processes respect, so two processes never lose each other's changes. Each change
+// reads the file again, so edits made by hand while tess runs are kept.
+func (s *Store) updateConfig(change func(*config) error) error {
+	unlock, err := statefile.Lock(s.configPath())
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	c, unknown, err := s.readConfig()
+	if err != nil {
+		return err
+	}
+	// Writing the file again would drop keys this version cannot decode.
+	if len(unknown) > 0 {
+		return fmt.Errorf("%s has settings this version of tess does not know (%s), which saving would drop: remove them, or use the tess that wrote them",
+			configFile, strings.Join(unknown, ", "))
+	}
+	if err := change(&c); err != nil {
+		return err
+	}
 	var b strings.Builder
 	if err := toml.NewEncoder(&b).Encode(c); err != nil {
 		return err
 	}
-	path := filepath.Join(s.dir, configFile)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return statefile.Write(s.configPath(), []byte(b.String()))
 }
 
 var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
 var secretKey = regexp.MustCompile(`(?i)pass|pwd|secret|token`)
 
-func (s *Store) SaveProfile(p Profile) error {
+// ErrProfileExists refuses a new or renamed profile whose name another profile has.
+var ErrProfileExists = errors.New("a connection with this name already exists")
+
+// SaveOptions say which profile a save changes.
+type SaveOptions struct {
+	// From names the profile being edited: empty for a new one. A different name renames it,
+	// in the same write.
+	From string
+	// Replace lets a new or renamed profile take the name of another, which it replaces.
+	Replace bool
+}
+
+// SaveProfile saves p. A profile of the same name is replaced only when it is the one being
+// edited or Replace is set, so no front-end can overwrite another connection by accident.
+// Secrets are the caller's to move or remove; see engine.Engine.SaveProfile.
+func (s *Store) SaveProfile(p Profile, opt SaveOptions) error {
 	if !validName.MatchString(p.Name) || strings.Contains(p.Name, "..") {
 		return fmt.Errorf("invalid profile name %q: use letters, digits, '_', '.', and '-'", p.Name)
 	}
@@ -248,19 +320,24 @@ func (s *Store) SaveProfile(p Profile) error {
 			return fmt.Errorf("%q looks like a secret and cannot be stored in %s", k, configFile)
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c, err := s.loadConfig()
-	if err != nil {
-		return err
-	}
-	c.Profiles[p.Name] = p
-	return s.saveConfig(c)
+	return s.updateConfig(func(c *config) error {
+		if opt.From != "" {
+			if _, ok := c.Profiles[opt.From]; !ok {
+				return fmt.Errorf("no profile named %q", opt.From)
+			}
+		}
+		if _, taken := c.Profiles[p.Name]; taken && opt.From != p.Name && !opt.Replace {
+			return fmt.Errorf("%w: %q", ErrProfileExists, p.Name)
+		}
+		if opt.From != "" {
+			delete(c.Profiles, opt.From)
+		}
+		c.Profiles[p.Name] = p
+		return nil
+	})
 }
 
 func (s *Store) Profile(name string) (Profile, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	c, err := s.loadConfig()
 	if err != nil {
 		return Profile{}, err
@@ -275,8 +352,6 @@ func (s *Store) Profile(name string) (Profile, error) {
 
 // Profiles returns all profiles sorted by name.
 func (s *Store) Profiles() ([]Profile, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	c, err := s.loadConfig()
 	if err != nil {
 		return nil, err
@@ -291,17 +366,13 @@ func (s *Store) Profiles() ([]Profile, error) {
 }
 
 func (s *Store) DeleteProfile(name string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c, err := s.loadConfig()
-	if err != nil {
-		return err
-	}
-	if _, ok := c.Profiles[name]; !ok {
-		return fmt.Errorf("no profile named %q", name)
-	}
-	delete(c.Profiles, name)
-	return s.saveConfig(c)
+	return s.updateConfig(func(c *config) error {
+		if _, ok := c.Profiles[name]; !ok {
+			return fmt.Errorf("no profile named %q", name)
+		}
+		delete(c.Profiles, name)
+		return nil
+	})
 }
 
 type HistoryEntry struct {
@@ -314,7 +385,12 @@ type HistoryEntry struct {
 }
 
 func (s *Store) AddHistory(e HistoryEntry) error {
-	_, err := s.db.Exec(`INSERT INTO history (at, profile, statement, elapsed_ms, rows, error) VALUES (?, ?, ?, ?, ?, ?)`,
+	unlock, err := s.lockWrites()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = s.db.Exec(`INSERT INTO history (at, profile, statement, elapsed_ms, rows, error) VALUES (?, ?, ?, ?, ?, ?)`,
 		time.Now().UnixMilli(), e.Profile, e.Statement, e.ElapsedMS, e.Rows, e.Error)
 	return err
 }
@@ -342,7 +418,12 @@ func (s *Store) History(profile string, limit int) ([]HistoryEntry, error) {
 
 // PruneHistory keeps only the newest keep entries across all profiles.
 func (s *Store) PruneHistory(keep int) error {
-	_, err := s.db.Exec(`DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT ?)`, keep)
+	unlock, err := s.lockWrites()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	_, err = s.db.Exec(`DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY id DESC LIMIT ?)`, keep)
 	return err
 }
 
@@ -365,8 +446,11 @@ func auditHash(prev string, at int64, e AuditEntry) string {
 // AddAudit appends to a hash chain. The chain shows tampering; it cannot prevent it against
 // someone with file access, so forward to syslog when that matters.
 func (s *Store) AddAudit(e AuditEntry) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	unlock, err := s.lockWrites()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -402,10 +486,90 @@ func (s *Store) VerifyAudit() (int, error) {
 			return n, err
 		}
 		n++
+		if n == 1 && clearMarker(e, prev) {
+			want = prev // a cleared log restarts the chain from the hash its marker names
+		}
 		if prev != want || hash != auditHash(prev, at, e) {
 			return n, fmt.Errorf("audit log broken at entry %d", n)
 		}
 		want = hash
 	}
 	return n, rows.Err()
+}
+
+// clearedPrefix starts the statement of the entry that ClearAudit leaves. Its profile is
+// empty, which no profile name can be.
+const clearedPrefix = "-- audit log cleared:"
+
+func clearMarker(e AuditEntry, prev string) bool {
+	return e.Profile == "" && strings.HasPrefix(e.Statement, clearedPrefix) && prev != "" && strings.HasSuffix(e.Statement, " "+prev)
+}
+
+// ClearAudit deletes the audit log, for example to remove text that older versions failed to
+// redact, and returns how many entries went. The new chain starts with an entry naming who
+// cleared it, how many entries went, and the hash of the last, so verify reports the gap.
+func (s *Store) ClearAudit(actor string) (int64, error) {
+	unlock, err := s.lockWrites()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var prev string
+	if err := tx.QueryRow(`SELECT hash FROM audit ORDER BY id DESC LIMIT 1`).Scan(&prev); errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	} else if err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec(`DELETE FROM audit`)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	e := AuditEntry{Actor: actor, Rows: n,
+		Statement: fmt.Sprintf("%s %d entries removed, the last with hash %s", clearedPrefix, n, prev)}
+	at := time.Now().UnixMilli()
+	if _, err := tx.Exec(`INSERT INTO audit (at, actor, profile, statement, rows, error, prev, hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		at, e.Actor, e.Profile, e.Statement, e.Rows, e.Error, prev, auditHash(prev, at, e)); err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
+}
+
+// AuditCleared describes when and by whom the audit log was last cleared, or is empty.
+func (s *Store) AuditCleared() (string, error) {
+	var at, n int64
+	var e AuditEntry
+	var prev string
+	err := s.db.QueryRow(`SELECT at, actor, profile, statement, rows, prev FROM audit ORDER BY id LIMIT 1`).
+		Scan(&at, &e.Actor, &e.Profile, &e.Statement, &n, &prev)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !clearMarker(e, prev) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("cleared by %s at %s, %d entries removed", e.Actor, time.UnixMilli(at).Format(time.DateTime), n), nil
+}
+
+// ClearHistory deletes a profile's history, or all of it when profile is empty, and returns
+// how many entries went.
+func (s *Store) ClearHistory(profile string) (int64, error) {
+	unlock, err := s.lockWrites()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	res, err := s.db.Exec(`DELETE FROM history WHERE ? = '' OR profile = ?`, profile, profile)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }

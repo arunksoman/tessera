@@ -47,6 +47,20 @@ test('withLayoutTypes prefers the declared column type', () => {
 	]);
 });
 
+test('withLayoutTypes marks generated columns', () => {
+	const got = withLayoutTypes(
+		[
+			{ name: 'a', type: 'int4', kind: 'int' },
+			{ name: 'g', type: 'int4', kind: 'int' }
+		],
+		[{ name: 'a', type: 'integer', kind: 'int' }, { name: 'g', kind: 'int', generated: true }]
+	);
+	assert.deepEqual(got, [
+		{ name: 'a', type: 'integer', kind: 'int' },
+		{ name: 'g', type: 'int4', kind: 'int', generated: true }
+	]);
+});
+
 test('rows copy as tab-separated text and as JSON', () => {
 	const names = ['id', 'note', 'raw'];
 	const row = ['1', 'a\tb\nc', null];

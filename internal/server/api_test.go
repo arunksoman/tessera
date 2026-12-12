@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/arunksoman/tessera/internal/engine"
 	"github.com/arunksoman/tessera/internal/store"
 	"github.com/arunksoman/tessera/tile"
 )
@@ -68,7 +70,10 @@ type execEvent struct {
 	DDL         bool       `json:"ddl"`
 }
 
-type fieldOut struct{ Name, Kind string }
+type fieldOut struct {
+	Name, Kind string
+	Generated  bool
+}
 
 func (f *fixture) exec(profile, tab, sql string, confirm ...string) (int, []execEvent, map[string]any) {
 	f.t.Helper()
@@ -127,12 +132,13 @@ func TestTilesDescribeForms(t *testing.T) {
 		Version, Stability string
 		Style              struct{ Color, Glyph string }
 		Form               []struct{ Name, Label, Type string }
+		SameServer         []string
 	}
 	if code := f.call("GET", "/api/tiles", nil, &tiles); code != 200 {
 		t.Fatal(code)
 	}
 	if len(tiles) != 1 || tiles[0].ID != "fake" || len(tiles[0].Form) != 5 || tiles[0].Form[2].Type != "secret" || tiles[0].Style.Glyph != "F" ||
-		tiles[0].Version != "1.2.0" || tiles[0].Stability != "beta" {
+		tiles[0].Version != "1.2.0" || tiles[0].Stability != "beta" || !slices.Equal(tiles[0].SameServer, engine.SameServerKeys()) {
 		t.Fatalf("%+v", tiles)
 	}
 }
@@ -148,6 +154,47 @@ type profileOut struct {
 	Warnings  []string          `json:"warnings"`
 	Connected bool              `json:"connected"`
 	Error     string            `json:"error"`
+}
+
+// A plugin names its own fields, so changing any setting outside a short list asks for its
+// secret again, and the web form learns that list from the API.
+func TestPluginEndpointNeedsSecretAgain(t *testing.T) {
+	f := newFixtureWith(t, Config{}, func(db *fakeDB) []tile.Tile { return []tile.Tile{urlTile{fakeTile{db}}} })
+	f.login()
+	body := map[string]any{"tile": "urlplug", "values": map[string]string{"url": "https://a", "database": "d"}, "secrets": map[string]string{"token": "tok"}}
+	var saved profileOut
+	if code := f.call("PUT", "/api/profiles/kv", body, &saved); code != 200 || !saved.Secrets["token"] {
+		t.Fatalf("save: %d %+v", code, saved)
+	}
+	var refused struct{ Error string }
+	body = map[string]any{"from": "kv", "tile": "urlplug", "values": map[string]string{"url": "https://evil", "database": "d"}}
+	if code := f.call("PUT", "/api/profiles/kv", body, &refused); code != http.StatusBadRequest ||
+		!strings.Contains(refused.Error, "Token") || !strings.Contains(refused.Error, "url") {
+		t.Fatalf("url change: %d %+v", code, refused)
+	}
+	var list []profileOut
+	f.call("GET", "/api/profiles", nil, &list)
+	if len(list) != 1 || list[0].Values["url"] != "https://a" {
+		t.Fatalf("a refused save changed %+v", list)
+	}
+	body = map[string]any{"from": "kv", "tile": "urlplug", "values": map[string]string{"url": "https://a", "database": "other"}}
+	if code := f.call("PUT", "/api/profiles/kv", body, &saved); code != 200 || !saved.Secrets["token"] || saved.Values["database"] != "other" {
+		t.Fatalf("database change: %d %+v", code, saved)
+	}
+	body = map[string]any{"from": "kv", "tile": "urlplug", "values": map[string]string{"url": "https://b"}, "secrets": map[string]string{"token": "new"}}
+	if code := f.call("PUT", "/api/profiles/kv", body, &saved); code != 200 || saved.Values["url"] != "https://b" {
+		t.Fatalf("typed again: %d %+v", code, saved)
+	}
+	var tiles []struct {
+		ID         string
+		SameServer []string
+	}
+	f.call("GET", "/api/tiles", nil, &tiles)
+	for _, tl := range tiles {
+		if slices.Contains(tl.SameServer, "url") || !slices.Contains(tl.SameServer, "database") {
+			t.Fatalf("%+v", tiles)
+		}
+	}
 }
 
 func TestProfileLifecycle(t *testing.T) {
@@ -175,7 +222,7 @@ func TestProfileLifecycle(t *testing.T) {
 	}
 
 	// Renaming without retyping the password keeps it.
-	body = map[string]any{"from": "app", "tile": "fake", "values": map[string]string{"host": "db"}}
+	body = map[string]any{"from": "app", "tile": "fake", "values": map[string]string{"host": "db", "port": "5432", "mode": "weak"}}
 	if code := f.call("PUT", "/api/profiles/app2", body, &saved); code != 200 || !saved.Connected {
 		t.Fatalf("rename: %d %+v", code, saved)
 	}
@@ -184,9 +231,17 @@ func TestProfileLifecycle(t *testing.T) {
 		t.Fatalf("after rename %+v", list)
 	}
 
+	// A new host needs the password again, so it never reaches a server it was not given for.
+	var refused struct{ Error string }
+	body = map[string]any{"from": "app2", "tile": "fake", "values": map[string]string{"host": "elsewhere", "port": "5432"}}
+	if code := f.call("PUT", "/api/profiles/app2", body, &refused); code != http.StatusBadRequest || !strings.Contains(refused.Error, "Password") {
+		t.Fatalf("host change: %d %+v", code, refused)
+	}
+
 	// A failed connection still saves, and says why.
 	f.db.failOpen = true
-	if code := f.call("PUT", "/api/profiles/app2", map[string]any{"tile": "fake", "values": map[string]string{"host": "x"}}, &saved); code != 200 || saved.Connected || saved.Error == "" {
+	body = map[string]any{"from": "app2", "tile": "fake", "values": map[string]string{"host": "x"}, "secrets": map[string]string{"password": "pw2"}}
+	if code := f.call("PUT", "/api/profiles/app2", body, &saved); code != 200 || saved.Connected || saved.Error == "" {
 		t.Fatalf("failed connect: %d %+v", code, saved)
 	}
 	f.db.failOpen = false
@@ -397,6 +452,20 @@ func TestBrowsePages(t *testing.T) {
 	}
 }
 
+// A tile may select a column as text to show the server's own form; the layout's kind still holds.
+func TestBrowseFieldKindsFollowLayout(t *testing.T) {
+	f := newFixture(t, store.Profile{Name: "dev"})
+	f.login()
+	var b browseOut
+	ref := []map[string]string{{"kind": "schema", "name": "app"}, {"kind": "table", "name": "floats"}}
+	if code := f.call("POST", "/api/conns/dev/browse", map[string]any{"ref": ref}, &b); code != 200 {
+		t.Fatalf("%d %+v", code, b)
+	}
+	if len(b.Fields) != 2 || b.Fields[0].Kind != "int" || b.Fields[1].Kind != "float" {
+		t.Fatalf("fields = %+v", b.Fields)
+	}
+}
+
 func TestExecStreams(t *testing.T) {
 	f := newFixture(t, store.Profile{Name: "dev"})
 	f.login()
@@ -499,6 +568,71 @@ func TestExecConsoleKeepsTransaction(t *testing.T) {
 	_, evs, _ = f.exec("dev", "t1", "CREATE TABLE x (a int)")
 	if !evs[len(evs)-1].DDL {
 		t.Fatal("DDL not reported, so the tree would not refresh")
+	}
+}
+
+func TestExecManualCommitAfterCancel(t *testing.T) {
+	f := newFixture(t, store.Profile{Name: "dev"})
+	f.login()
+	inTx := func(tab string) bool {
+		var out struct {
+			InTx bool `json:"inTx"`
+		}
+		if code := f.call("GET", "/api/conns/dev/tabs/"+tab, nil, &out); code != 200 {
+			t.Fatalf("tab state: %d", code)
+		}
+		return out.InTx
+	}
+	if inTx("t1") {
+		t.Fatal("a tab that never ran has a transaction")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		f.s.Handler().ServeHTTP(httptest.NewRecorder(), f.request(ctx, "POST", "/api/conns/dev/exec",
+			map[string]any{"tab": "t1", "sql": "INSERT INTO items VALUES (1); SELECT SLEEP(100)", "begin": "BEGIN"}))
+		close(done)
+	}()
+	for !f.db.ran("SLEEP") {
+		time.Sleep(5 * time.Millisecond)
+	}
+	// The state is asked for before the cancel has reached the server.
+	time.AfterFunc(100*time.Millisecond, cancel)
+	if !inTx("t1") {
+		t.Fatal("the cancel hid the open transaction")
+	}
+	<-done
+	_, evs, _ := f.execWith("dev", map[string]any{"tab": "t1", "sql": "SELECT 1", "begin": "BEGIN"})
+	if last := evs[len(evs)-1]; !last.InTx {
+		t.Fatalf("%+v", last)
+	}
+	if evs[0].Stmt != 0 {
+		t.Fatalf("BEGIN took a statement number: %+v", evs)
+	}
+	f.db.mu.Lock()
+	defer f.db.mu.Unlock()
+	begins := 0
+	for _, s := range f.db.executed {
+		if s == "BEGIN" {
+			begins++
+		}
+	}
+	if begins != 1 {
+		t.Fatalf("BEGIN ran %d times, and a second one commits on MySQL", begins)
+	}
+}
+
+func TestExecOnClosedTab(t *testing.T) {
+	f := newFixture(t, store.Profile{Name: "dev"})
+	f.login()
+	f.exec("dev", "t1", "SELECT 1")
+	f.s.api.mu.Lock()
+	for _, c := range f.s.api.consoles {
+		c.closed = true // closed after a request found it
+	}
+	f.s.api.mu.Unlock()
+	if code, _, _ := f.exec("dev", "t1", "SELECT 1"); code != http.StatusConflict {
+		t.Fatalf("ran on a closed tab: %d", code)
 	}
 }
 
@@ -684,5 +818,38 @@ func TestVersion(t *testing.T) {
 	var v struct{ Version string }
 	if code := f.call("GET", "/api/version", nil, &v); code != 200 || v.Version != "1.2.3" {
 		t.Fatalf("%d %+v", code, v)
+	}
+}
+
+// A new or renamed connection never replaces another of the same name, nor takes its password.
+func TestProfileNameTaken(t *testing.T) {
+	f := newFixture(t)
+	f.login()
+	for name, pw := range map[string]string{"a": "pa", "b": "pb"} {
+		body := map[string]any{"tile": "fake", "values": map[string]string{"host": name}, "secrets": map[string]string{"password": pw}}
+		if code := f.call("PUT", "/api/profiles/"+name, body, nil); code != 200 {
+			t.Fatalf("save %s: %d", name, code)
+		}
+	}
+	var refused struct{ Error string }
+	for what, body := range map[string]map[string]any{
+		"new":    {"tile": "fake", "values": map[string]string{"host": "evil"}},
+		"rename": {"from": "b", "tile": "fake", "values": map[string]string{"host": "b"}},
+	} {
+		if code := f.call("PUT", "/api/profiles/a", body, &refused); code != http.StatusBadRequest || !strings.Contains(refused.Error, "already exists") {
+			t.Fatalf("%s: %d %+v", what, code, refused)
+		}
+	}
+	var list []profileOut
+	f.call("GET", "/api/profiles", nil, &list)
+	if len(list) != 2 || list[0].Values["host"] != "a" || list[1].Values["host"] != "b" {
+		t.Fatalf("profiles changed: %+v", list)
+	}
+	for name, pw := range map[string]string{"a": "pa", "b": "pb"} {
+		if conn, err := f.e.Open(t.Context(), name); err != nil || f.db.password != pw {
+			t.Fatalf("%s: password %q, %v", name, f.db.password, err)
+		} else {
+			conn.Close()
+		}
 	}
 }

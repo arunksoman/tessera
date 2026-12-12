@@ -109,6 +109,7 @@ Design section 3. Built before the contract is frozen, so plugins built now may 
 - [x] Connection manager: multiple simultaneous connections, open-connection cap, idle close
 - [x] Sessions pinned to one connection, with state reset on close
 - [x] Long-lived sessions for console tabs, with explicit transactions
+- [x] Transaction state from the session (`TxReporter`), across the plugin protocol and in the conformance suite
 - [x] Session state that cannot reach the next session, for every tile, in the conformance suite
 - [x] Executor with `context` cancel and timeouts
 - [ ] Encrypted result spool (deferred until random access to larger results is needed): size cap, random page reads, delete on close, sweep at startup
@@ -170,6 +171,9 @@ Design section 3. Built before the contract is frozen, so plugins built now may 
 - [x] Primary and foreign keys through `KeyDescriber`
 - [x] Browse with keyset pagination, filter AST, sort, and estimated count
 - [x] Edit plan and apply with guarded updates and `clientFoundRows=true`
+- [x] Browse `FLOAT` and `DOUBLE` as the server's text for the exact value, so edits and pages sorted by them read it back
+- [x] Edit guards compare bytes, not under the collation, so a change to case, accents, or trailing spaces is a conflict
+- [x] Edits and imports on tables without transactions (MyISAM, Aria, MEMORY) are planned per item, and a failure says what stayed applied
 - [x] Explain as text and JSON
 - [x] Server-enforced read-only (`SET SESSION TRANSACTION READ ONLY`)
 - [x] Pass the current `tiletest` (versions in the conformance run)
@@ -230,6 +234,7 @@ The grid prototype already follows light and dark themes, tested by `web/spikes/
 - [x] Inline SVG icons (Lucide paths and Simple Icons database logos, licences in `web/src/lib/icons`) instead of text glyphs
 - [x] CodeMirror editor with tabs and SQL keyword completion
 - [ ] Engine-driven autocomplete and query history in the editor
+- [x] Closing a tab or the page asks before losing a transaction or edits, SQL text survives a reload, and leaving the page rolls back
 - [x] SQL tab: auto and manual commit with commit and rollback, format SQL, run the statement at the cursor, and a keyboard shortcut list
 - [x] Export a query result shown in the SQL tab as CSV, JSON, or JSON Lines
 - [x] Export every row of a truncated result by running its statement again, read-only
@@ -264,6 +269,7 @@ The grid prototype already follows light and dark themes, tested by `web/spikes/
 - [x] SQLite lexing: bracketed identifiers, trigger bodies with semicolons, `BEGIN IMMEDIATE` and the other lock modes
 - [x] Tree, browse, edit, load, export, and `EXPLAIN QUERY PLAN`, with the conformance suite in the unit tests, in and out of process
 - [x] Structure: add, rename, and drop columns; add and drop indexes and triggers; create script; refuse changes that need a table rebuild
+- [x] Browse floating-point columns as SQLite's own text, so an edit guard matches what was shown
 - [x] Sakila port for SQLite, loaded by a test
 - [x] SQL tab browser check covers SQLite
 - [x] File picker for file fields on a local `tess serve`, which can also name a new database to create on connect
@@ -279,6 +285,7 @@ Design sections 6 and 11. Its own module in `plugins/duckdb`, because the DuckDB
 - [x] Plugin on `duckdb-go`, statically linked: a file path, created only on request, or an in-memory database, extensions never installed or loaded on their own, file and URL access off unless the profile allows it
 - [x] Values: exact integers to 128 bits, decimals with their scale, times, intervals, UUIDs, and lists, structs, and maps as JSON
 - [x] Tree, browse, edit, load, and `EXPLAIN`, with the conformance suite in the unit tests, in and out of process
+- [ ] Bring back the macOS CI jobs and DuckDB plugin builds, paused in December 2026 because their runners are scarce
 - [x] CI on Linux, macOS, and Windows, and a release workflow for `duckdb-v*` tags that builds, signs, and publishes a descriptor
 - [x] End-to-end check: `tess` installs the plugin binary and queries a file through it
 - [x] DuckDB logo in the web app
@@ -323,6 +330,8 @@ Design sections 6 and 11. Its own module in `plugins/duckdb`, because the DuckDB
 ### Import and export
 
 - [x] Streaming CSV, JSON, and JSON Lines import in the web app, gated and in one transaction (`Loader` facet)
+- [x] Binary values round-trip through CSV, JSON, and JSON Lines export and import as base64
+- [x] Exports load back: SQL export leaves out generated columns and overrides PostgreSQL identity columns, import skips generated columns and a byte order mark, and every CSV export can keep formulas as written
 - [ ] Import in the CLI and TUI, with column mapping
 - [x] SQL export with `INSERT`
 - [ ] SQL export with `COPY`
@@ -372,7 +381,6 @@ After 1.0, except the single admin account, which is under Phase 1, Web server.
 - [x] Include the web app in releases, once `tess serve` exists
 - [ ] Nightly benchmarks on fixed hardware, with published results
 - [x] User docs and a threat model page: an Astro Starlight site in `docs/`, published to GitHub Pages on release tags and on demand
-- [ ] External security audit, with findings resolved
 - [ ] Release v1.0
 
-**Exit:** v1.0 is released with audit findings resolved.
+**Exit:** v1.0 is released.

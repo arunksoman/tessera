@@ -57,6 +57,7 @@
 	const production = $derived(profile?.env === 'production');
 	const editableTable = $derived(!!layout && layout.key.length > 0 && !profile?.readOnly);
 	const pendingCount = $derived((void pendingVersion, pending.size));
+	$effect(() => app.setRisk(tab.id, pendingCount ? 'It has edits that were not applied.' : ''));
 	const loaded = $derived((void version, rows.length));
 	const marks = $derived(columnMarks(keys));
 	// Show each column's declared type, such as numeric(4,2) or an enum, not the wire type.
@@ -217,7 +218,7 @@
 
 	function editable(r: number, c: number) {
 		if (!editableTable) return false;
-		return fields[c]?.kind !== 'bytes' && canEdit(rows[r]?.[c]);
+		return fields[c]?.kind !== 'bytes' && !shown[c]?.generated && canEdit(rows[r]?.[c]);
 	}
 
 	/** Replaces a preview with the whole value, so it edits, copies, and guards like any other. */
@@ -395,7 +396,9 @@
 		oncancel={() => (plan = null)}
 	>
 		<p>
-			This exact SQL will run{plan.atomic ? ' in one transaction; if any row changed since you read it, nothing is applied' : ''}.
+			{plan.atomic
+				? 'This exact SQL will run in one transaction; if any row changed since you read it, nothing is applied.'
+				: 'This exact SQL will run, one statement at a time: this table cannot roll back, so if a row changed since you read it, the changes before it stay applied.'}
 		</p>
 		<pre class="preview mono">{plan.steps.map((s) => s.preview + ';').join('\n')}</pre>
 		{#if applyError}<div class="error-box" role="alert">{applyError}</div>{/if}

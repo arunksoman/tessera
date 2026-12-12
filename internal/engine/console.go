@@ -13,6 +13,9 @@ import (
 	"github.com/arunksoman/tessera/tile"
 )
 
+// txWait bounds asking a session for its transaction state, which follows a cancel too.
+const txWait = 5 * time.Second
+
 // Console is a long-lived session for one editor tab, so SET state, temporary tables, and
 // explicit transactions last between runs. It runs one script at a time.
 type Console struct {
@@ -43,8 +46,24 @@ func (k *Console) Run(ctx context.Context, text string, opt RunOptions, sink Sin
 	if err != nil || len(stmts) == 0 {
 		return err
 	}
+	var begin []string
+	var beginClass []tile.Classification
+	if opt.Begin != "" {
+		begin, beginClass, err = k.c.prepare(opt.Begin, opt.Confirm)
+		if err != nil {
+			return err
+		}
+		if len(begin) != 1 || beginClass[0].Tx != tile.TxBegin {
+			return errors.New("not a statement that opens a transaction")
+		}
+	}
 	if err := k.ensureSession(ctx); err != nil {
 		return err
+	}
+	if opt.Begin != "" && !k.InTx() {
+		if err := k.runAll(ctx, begin, beginClass, RunOptions{}, func(int, tile.Frame) error { return nil }); err != nil {
+			return err
+		}
 	}
 	return k.runAll(ctx, stmts, classes, opt, sink)
 }
@@ -69,9 +88,23 @@ func (k *Console) ensureSession(ctx context.Context) error {
 	return nil
 }
 
-// track follows the language's account of each statement, so it works for any language with
-// transactions, and stays off for databases without them.
-func (k *Console) track(class tile.Classification) {
+// track learns whether a transaction is open after a statement, from the session where it can
+// say, also when the statement failed or was cancelled. Otherwise it follows the language's
+// account of each statement that succeeded, so it works for any language with transactions, and
+// stays off for databases without them.
+func (k *Console) track(ctx context.Context, class tile.Classification, failed bool) {
+	if r, ok := k.sess.(tile.TxReporter); ok {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), txWait)
+		in, err := r.InTx(ctx)
+		cancel()
+		if err == nil {
+			k.inTx.Store(in)
+			return
+		}
+	}
+	if failed {
+		return
+	}
 	switch class.Tx {
 	case tile.TxBegin:
 		k.inTx.Store(true)
@@ -338,24 +371,36 @@ func (c *Conn) Apply(ctx context.Context, p *Pending, opt RunOptions) error {
 		start := time.Now()
 		rows, affected, err := execute(ctx, sess, st.Request, func(int, tile.Frame) error { return nil }, 0, nil)
 		if err == nil && st.ExpectRows >= 0 && affected != st.ExpectRows {
-			err = fmt.Errorf("%w: change %d matched %d rows, want %d, so the record changed since it was read; nothing was applied",
+			err = fmt.Errorf("%w: change %d matched %d rows, want %d, so the record changed since it was read",
 				ErrConflict, i+1, affected, st.ExpectRows)
 		}
 		// Plan text has placeholders, so no bound value reaches history or audit.
-		if recErr := c.record(lang.Redact(st.Request.Text), classes[i], start, rows, affected, err); recErr != nil && err == nil {
+		if recErr := c.record(lang, st.Request.Text, classes[i], start, rows, affected, err); recErr != nil && err == nil {
 			err = fmt.Errorf("recording statement: %w", recErr)
 		}
 		if classes[i].Schema && c.meta != nil {
 			c.meta.Invalidate()
 		}
 		if err != nil {
-			return rollback(err)
+			return rollback(applied(err, p.Plan.Atomicity, i))
 		}
 	}
 	if err := control(ctx, p.Plan.Commit); err != nil {
-		return rollback(err)
+		return rollback(applied(err, p.Plan.Atomicity, len(p.Plan.Steps)))
 	}
 	return nil
+}
+
+// applied adds to a failure what it left in place: nothing where the plan is atomic, and the
+// first n changes where each one stands alone, as on a table that cannot roll back.
+func applied(err error, a tile.Atomicity, n int) error {
+	switch {
+	case a == tile.AtomicAll || n == 0:
+		return fmt.Errorf("%w; nothing was applied", err)
+	case n == 1:
+		return fmt.Errorf("%w; change 1 was applied and stays", err)
+	}
+	return fmt.Errorf("%w; changes 1 to %d were applied and stay", err, n)
 }
 
 func planHash(p tile.Plan) string {

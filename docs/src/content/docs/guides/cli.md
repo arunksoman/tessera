@@ -25,11 +25,11 @@ tess profile add warehouse --tile duckdb --set path=warehouse.duckdb      # a pl
 - `--read-only` refuses writes, and asks the server to enforce read-only too.
 - `--no-history` keeps no statement history. Writes are still audited.
 
-Running `profile add` with an existing name replaces that profile. Profile names use letters, digits, `_`, `.`, and `-`.
+Running `profile add` with an existing name is refused, so a profile is never replaced by accident. To replace it, add `--replace`; the old profile's stored password is dropped, so give the new one with `--password-stdin`. Profile names use letters, digits, `_`, `.`, and `-`.
 
 ```sh
 tess profile list         # name, tile, host, and tags
-tess profile rm app       # also deletes its stored password
+tess profile rm app       # also deletes its stored passwords
 tess connect app          # check that it connects, and how long it takes
 ```
 
@@ -82,9 +82,11 @@ See [Safety](/guides/safety/) for what needs confirmation.
 tess history -c app          # the last 20 statements: time, status, duration, statement
 tess history -c app -n 100
 tess audit verify            # check the audit log's hash chain
+tess history clear -c app    # delete a connection's history
+tess audit clear             # delete the audit log; verify then reports the clearing
 ```
 
-History is redacted: passwords in statements such as `ALTER USER ... PASSWORD '...'` are removed before anything is stored.
+History is redacted: passwords in statements such as `ALTER USER ... PASSWORD '...'`, and connection strings with a password, are removed before anything is stored. See [History and audit](/guides/safety/#history-and-audit).
 
 ## Exit codes
 

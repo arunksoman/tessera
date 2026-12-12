@@ -34,10 +34,12 @@ The start page lists your saved connections and the ones you opened recently. Cl
 
 Under **Save as**:
 
-- **Connection name** is the profile name, also used by `tess query -c` and `tess tui`.
+- **Connection name** is the profile name, also used by `tess query -c` and `tess tui`. A name another connection has is refused, for a new connection and for a rename, so saving never replaces a connection.
 - **Colour** marks the connection's card, sidebar entry, tabs, and footer. Use it as a reminder, for example red for production. Colours do not change behaviour.
 - **Read-only** refuses writes. See [Safety](/guides/safety/#read-only-connections).
 - **Keep no query history** turns history off for this connection. Writes are still audited.
+
+When you edit a connection, a password left blank keeps the saved one, but only while the connection reaches the same server. If you change any setting other than the database or user, such as the host, port, TLS mode, or a plugin's own url, the field says *Enter again: the server changed*, and saving without it is refused, so a password is never sent to a server it was not given for.
 
 Environment tags, which make production connections confirm every write, are set with `tess profile add --env production` or in the TUI. The web app keeps a profile's tag when you edit it.
 
@@ -89,6 +91,10 @@ Use `Cmd` in place of `Ctrl` on macOS. An empty tab shows this list.
 
 **Transactions.** *Auto commit* commits each statement. Switch to *Manual commit* to open a transaction: the tab then shows *transaction open* with **Commit** and **Rollback** buttons, and your statements stay uncommitted until you choose. On MySQL and MariaDB, DDL statements such as `CREATE TABLE` commit an open transaction by themselves, as they do in every client.
 
+**Cancel in a transaction** stops the statement and leaves the transaction open, so commit or roll back what ran before it. On PostgreSQL a cancelled or failed statement fails the whole transaction: it can only roll back, and **Commit** reports that it did. The badge shows what the server says, so it also goes away when a deadlock ends the transaction.
+
+**Closing and reloading.** Closing a tab that has an open transaction or unapplied edits asks first, and so does closing or reloading the page. The text of SQL tabs and their commit mode survive a reload, kept in this browser tab's own storage. Results, browse tabs, unapplied edits, and sessions do not: leaving the page ends its sessions, which rolls back open transactions. If the browser crashes, or its connection to the server is lost, they end after 30 minutes without use.
+
 **Safety.** Statements that need confirmation open a dialog before anything runs. See [Safety](/guides/safety/).
 
 ## Browsing a table
@@ -107,14 +113,14 @@ The status bar shows how many rows are loaded and the table's approximate size.
 
 ## Editing rows
 
-Tables with a primary key can be edited; views, keyless tables, and read-only connections say why they cannot.
+Tables with a primary key can be edited; views, keyless tables, and read-only connections say why they cannot. Generated columns, which the database computes, cannot be edited; hovering their header says so.
 
 <Steps>
 
 1. Double-click a cell, or select it and press `Enter`. Type the new value and press `Enter`, or click **NULL** to set NULL. `Esc` cancels.
 2. Changed cells are highlighted and the toolbar counts pending changes. Keep editing other cells and rows, or click **Discard** to drop them all.
 3. Click **Preview and apply…** to see the exact SQL that will run.
-4. Click **Apply**. The changes run in one transaction.
+4. Click **Apply**. The changes run in one transaction, except on a table that cannot roll back, such as a MyISAM table, where the preview says that each change applies on its own.
 
 </Steps>
 
@@ -141,14 +147,14 @@ Changes stay pending until you review them. The preview shows each generated sta
 
 | Format | Contents |
 |---|---|
-| CSV | A header row, then one line per row. NULL is an empty field. |
-| JSON | One array of objects. Numbers stay exact. |
+| CSV | A header row, then one line per row. NULL is an empty field, and binary values are base64. |
+| JSON | One array of objects. Numbers stay exact, and binary values are base64 strings. |
 | JSON Lines | One object per line, easy to stream. |
-| SQL | `INSERT` statements, 100 rows each, to load into another database. |
+| SQL | `INSERT` statements, 100 rows each, to load into another database. Generated columns are left out, because the database computes them. On PostgreSQL the statements say `OVERRIDING SYSTEM VALUE`, so `GENERATED ALWAYS` identity columns keep their values. Running the file elsewhere does not move the identity's sequence, so afterwards restart it past the largest value, for example with `ALTER TABLE t ALTER COLUMN id RESTART WITH 1001`. |
 
-CSV export neutralizes formulas by default, so a spreadsheet cannot run a cell starting with `=`, `+`, `-`, or `@`.
+CSV export neutralizes formulas by default, so a spreadsheet cannot run a cell starting with `=`, `+`, `-`, or `@`. The `'` it adds stays in the value if the file is imported again, so to load a file back unchanged, turn neutralizing off: in the export dialog, or with **CSV, formulas kept** in a query result's export menu.
 
-**Import data…** loads a CSV file with a header row, a JSON array of objects, or JSON Lines into the table. Header names or object keys must match the table's columns; columns left out get their defaults. Choose whether empty CSV fields load as NULL. The whole file loads in one transaction and passes the safety gate like any other write, so a failed row leaves the table unchanged.
+**Import data…** loads a CSV file with a header row, a JSON array of objects, or JSON Lines into the table. Header names or object keys must match the table's columns; columns left out get their defaults. Choose whether empty CSV fields load as NULL. Binary columns take base64, as export writes them, so a table exported and imported again keeps its bytes; a value that is not base64, or JSON text that is not valid UTF-8, stops the import. Columns the database generates are skipped, and the message after the import names them, so an exported file loads back as it is. A byte order mark at the start of the file, which spreadsheets add, is ignored. On PostgreSQL, loading identity or serial values moves the column's sequence past the largest value loaded, and never back, so the next insert without a value does not collide; moving it needs `UPDATE` and `SELECT` or `USAGE` on the sequence, which the table's owner has. A role without them still loads the rows but leaves the sequence where it was, so restart it past the largest value, for example with `ALTER TABLE t ALTER COLUMN id RESTART WITH 1001`. The sequence stays moved even if the import fails, which only leaves a gap. The whole file loads in one transaction and passes the safety gate like any other write, so a failed row leaves the table unchanged. A MySQL or MariaDB table whose engine has no transactions, such as MyISAM, cannot roll back: there the rows before a failure stay. Imports send up to 500 rows per statement, and MySQL keeps the rows of a refused statement that came before the bad one, so the error says how many rows at least stay, and that some of the failing batch may too.
 
 ## Themes and keys
 

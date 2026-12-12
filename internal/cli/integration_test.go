@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/arunksoman/tessera/internal/store"
 )
 
 var servers = []struct{ name, tile, port, tlsMode string }{
@@ -160,6 +162,21 @@ func TestEndToEndReadOnlyProfile(t *testing.T) {
 		if r.code != exitRefused || !strings.Contains(r.err, "read-only") {
 			t.Fatalf("%+v", r)
 		}
+		// A SELECT that changes state is refused before anything runs, set_config among them,
+		// since it would lift the read-only mode the session runs in.
+		stmts := []string{
+			"SELECT nextval('customers_id_seq')",
+			"SELECT set_config('default_transaction_read_only', 'off', false); SHOW default_transaction_read_only",
+		}
+		if strings.HasSuffix(t.Name(), "/postgres") {
+			// The same call with its name in Unicode escapes, which only PostgreSQL reads as a name.
+			stmts = append(stmts, `SELECT U&"\0073et_config"('default_transaction_read_only', 'off', false); SHOW default_transaction_read_only`)
+		}
+		for _, stmt := range stmts {
+			if r := tess("", "query", "-c", "dev", "--yes", stmt); r.code != exitRefused || !strings.Contains(r.err, "read-only") || r.stdout != "" {
+				t.Fatalf("%s: %+v", stmt, r)
+			}
+		}
 	})
 }
 
@@ -210,6 +227,48 @@ func TestEndToEndHistoryRedacts(t *testing.T) {
 		r := tess("", "history", "-c", "dev")
 		if r.code != 0 || strings.Contains(r.stdout, "hunter2") || !strings.Contains(r.stdout, "***") {
 			t.Fatalf("%+v", r)
+		}
+	})
+}
+
+// Servers quote statements in errors. Neither a redacted literal nor a password the statement
+// gave in a form redaction cannot read may reach the stored error.
+func TestEndToEndStoredErrorsHidePasswords(t *testing.T) {
+	each(t, nil, func(t *testing.T) {
+		// A syntax error that quotes the password, which is not in a string, so not redacted.
+		unparsed := "ALTER USER tessera IDENTIFIED BY hunter2"
+		if strings.HasSuffix(t.Name(), "/postgres") {
+			unparsed = "ALTER ROLE tessera PASSWORD hunter2"
+		}
+		stmts := []struct {
+			sql         string
+			redactsText bool // the statement itself is stored without the password
+		}{
+			// PostgreSQL quotes the value it cannot convert; MySQL and MariaDB only warn.
+			{"SELECT CAST('host=h password=''hunter2 x''' AS DECIMAL(5,2))", true},
+			{unparsed, false},
+		}
+		for _, s := range stmts {
+			r := tess("", "query", "-c", "dev", "--yes", s.sql)
+			if !s.redactsText && (r.code == 0 || !strings.Contains(r.err, "hunter2")) {
+				t.Fatalf("%q should fail and quote the password to the caller: %+v", s.sql, r)
+			}
+		}
+		dir, _ := store.Dir()
+		st, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		h, err := st.History("dev", 10)
+		if err != nil || len(h) != len(stmts) {
+			t.Fatalf("%+v %v", h, err)
+		}
+		for i, e := range h {
+			s := stmts[len(stmts)-1-i]
+			if !s.redactsText && e.Error == "" || strings.Contains(e.Error, "hunter2") || s.redactsText && strings.Contains(e.Statement, "hunter2") {
+				t.Errorf("stored %+v", e)
+			}
 		}
 	})
 }

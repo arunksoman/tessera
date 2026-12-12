@@ -30,6 +30,7 @@ type fakeDB struct {
 	opens    int
 	reject   string // Open fails while the password equals this
 	conflict bool
+	nameGen  bool // the layout marks name as generated
 	password string
 	stopped  bool
 }
@@ -107,8 +108,8 @@ func (c fakeConn) Session(context.Context, tile.SessionOptions) (tile.Session, e
 	return fakeSession{c.db}, nil
 }
 
-func (fakeConn) Layout(_ context.Context, ref tile.ObjectRef) (tile.Layout, error) {
-	l := tile.Layout{Fields: []tile.Field{{Name: "id"}, {Name: "name"}}, Estimate: 1000}
+func (c fakeConn) Layout(_ context.Context, ref tile.ObjectRef) (tile.Layout, error) {
+	l := tile.Layout{Fields: []tile.Field{{Name: "id"}, {Name: "name", Generated: c.db.nameGen}}, Estimate: 1000}
 	if ref.Path[1].Name == "items" {
 		l.Key = []string{"id"}
 	} else {
@@ -279,7 +280,7 @@ func start(t *testing.T, db *fakeDB, s setup) *app {
 		t.Fatal(err)
 	}
 	for _, p := range s.profiles {
-		if err := st.SaveProfile(p); err != nil {
+		if err := st.SaveProfile(p, store.SaveOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -392,3 +393,51 @@ func (a *app) typeText(s string) {
 }
 
 var fakeProfile = store.Profile{Name: "dev", Tile: "fake"}
+
+// Renaming a connection onto a taken name is refused while the form is open, and both
+// connections and their passwords stay as they were.
+func TestRenameOntoATakenNameIsRefused(t *testing.T) {
+	db := newFakeDB(1)
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := secrets.OpenVault(dir, make([]byte, secrets.KeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := engine.New(st, vault, "tester", fakeTile{db})
+	for name, host := range map[string]string{"dev": "devhost", "prd": "prdhost"} {
+		p := store.Profile{Name: name, Tile: "fake", Values: map[string]string{"host": host}}
+		if err := e.SaveProfile(p, store.SaveOptions{}, map[string][]byte{"password": []byte(name + "-pw")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := startWith(t, e, st, setup{})
+	a.see("Connections", "dev", "prd")
+	a.keys("ctrl+e")
+	a.see("Edit dev")
+	a.keys("backspace", "backspace", "backspace")
+	a.typeText("prd")
+	a.keys("ctrl+s")
+	a.see("already exists")
+	a.see("Edit dev") // the form stays open
+	for name, host := range map[string]string{"dev": "devhost", "prd": "prdhost"} {
+		p, err := st.Profile(name)
+		if err != nil || p.Values["host"] != host {
+			t.Fatalf("%s: %+v, %v", name, p, err)
+		}
+		conn, err := e.Open(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		db.mu.Lock()
+		pw := db.password
+		db.mu.Unlock()
+		if pw != name+"-pw" {
+			t.Fatalf("%s has password %q", name, pw)
+		}
+	}
+}
