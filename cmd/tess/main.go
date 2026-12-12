@@ -36,6 +36,8 @@ func main() {
 		// The compiled-in tiles, listed here so what ships is visible in one place.
 		Tiles: []tile.Tile{postgres.Tile{}, mysql.Tile{}, sqlite.Tile{}},
 	}
+	// The guided command line can choose serve, which runs here.
+	app.Serve = func(args []string) int { return serve(ctx, app, args) }
 	code := run(ctx, app, os.Args[1:])
 	stop()
 	os.Exit(code)

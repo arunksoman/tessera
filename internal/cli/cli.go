@@ -25,33 +25,19 @@ import (
 	"github.com/arunksoman/tessera/tile"
 )
 
-const usage = `tess: a universal database client
-
-Usage:
-  tess profile add NAME --tile TILE [--host H] [--port N] [--user U] [--database D] [--set KEY=VALUE]...
-                        [--tls MODE] [--env production] [--read-only] [--no-history] [--password-stdin] [--replace]
-  tess profile list
-  tess profile rm NAME
-  tess connect NAME
-  tess tui [NAME]
-  tess serve [--addr HOST:PORT] [--tls-cert FILE --tls-key FILE] [--behind-proxy] [--allow-host NAME] [--file-dir DIR] [--no-browser]
-  tess history -c NAME [-n 20] | clear [-c NAME]
-  tess audit verify | clear [--yes]
-  tess plugin install NAME [--from SOURCE] [--sha256 HEX] [--allow-unsigned] [--force [--allow-downgrade]] [--yes] [--serve]
-  tess plugin list | remove NAME | verify [NAME] | serve [on|off]
-  tess plugin trust PUBLISHER PUBLIC-KEY | untrust PUBLISHER | keys
-  tess plugin keygen --out FILE | sign --key FILE DESCRIPTOR
-  tess version
-`
-
 // App holds what commands need. Tests swap the streams.
 type App struct {
 	Stdin          io.Reader
 	Stdout, Stderr io.Writer
 	Tiles          []tile.Tile
 	Version        string
-	// TTY reports whether Stdin can answer a confirmation.
+	// TTY reports whether Stdin can answer a confirmation. With no arguments on a terminal,
+	// tess guides the user through a command.
 	TTY bool
+	// Serve runs tess serve, which lives in cmd/tess, when the guide chooses it.
+	Serve func(args []string) int
+	// Guide asks the guided questions. Tests replace it; nil runs the terminal guide.
+	Guide func(tui.Guide) (answers []string, ok bool, err error)
 }
 
 // Exit codes: 0 ok, 1 runtime error, 2 usage error, 3 declined at a confirmation.
@@ -65,34 +51,35 @@ const (
 // Run returns the process exit code.
 func (a *App) Run(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprint(a.Stderr, usage)
+		if a.TTY {
+			return a.guideCommand()
+		}
+		fmt.Fprint(a.Stderr, usageText())
 		return exitUsage
 	}
 	var err error
-	switch args[0] {
-	case "version", "--version":
-		fmt.Fprintf(a.Stdout, "tess %s\n", version.Describe(a.Version))
-	case "help", "--help", "-h":
-		fmt.Fprint(a.Stdout, usage)
-	case "profile":
-		err = a.profile(args[1:])
-	case "connect":
-		err = a.connect(args[1:])
+	switch name := args[0]; name {
+	case "--version":
+		err = a.printVersion()
+	case "--help", "-h":
+		fmt.Fprint(a.Stdout, usageText())
 	case "query":
 		// shortcut: remove this notice in the release after v0.6.4.
 		err = usageErr("tess query was removed in v0.6.4: run SQL in tess tui or tess serve, or with the database's own client")
-	case "history":
-		err = a.history(args[1:])
-	case "audit":
-		err = a.audit(args[1:])
-	case "tui":
-		err = a.tui(args[1:])
-	case "plugin":
-		err = a.plugin(args[1:])
 	default:
-		err = usageErr("unknown command %q", args[0])
+		c := findCommand(commands, name)
+		if c == nil || c.run == nil {
+			err = usageErr("unknown command %q", name)
+			break
+		}
+		err = c.run(a, args[1:])
 	}
 	return a.finish(err)
+}
+
+func (a *App) printVersion() error {
+	_, err := fmt.Fprintf(a.Stdout, "tess %s\n", version.Describe(a.Version))
+	return err
 }
 
 type errUsage struct{ msg string }
@@ -109,7 +96,7 @@ func (a *App) finish(err error) int {
 	case errors.Is(err, flag.ErrHelp):
 		return exitOK
 	case errors.As(err, &ue):
-		fmt.Fprintf(a.Stderr, "tess: %s\n\n%s", ue.msg, usage)
+		fmt.Fprintf(a.Stderr, "tess: %s\n\n%s", ue.msg, usageText())
 		return exitUsage
 	case errors.Is(err, engine.ErrDeclined):
 		fmt.Fprintf(a.Stderr, "tess: %v\n", err)

@@ -30,6 +30,7 @@ CGO_ENABLED=0 go build -o tess ./cmd/tess
 printf '%s\n' "$DB_PASSWORD" | tess profile add app --tile postgres --host db.example.com \
   --user app --database app --password-stdin
 
+tess                # with no arguments: pick a command, and get asked for what it needs
 tess connect app
 tess tui app        # run SQL, browse, edit, and export in the terminal
 tess serve          # or in the browser
