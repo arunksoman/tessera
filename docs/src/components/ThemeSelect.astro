@@ -1,0 +1,75 @@
+---
+// Replaces Starlight's theme <select> with one icon button that cycles System, Light, and Dark,
+// like the web app's. It stores the choice where Starlight does, so its ThemeProvider still
+// applies it before the page paints.
+import { Icon } from '@astrojs/starlight/components';
+---
+
+<button type="button" class="tess-theme" data-choice="auto" aria-label="Theme: System. Switch to Light" title="Theme: System. Switch to Light">
+	<Icon name="laptop" class="auto" />
+	<Icon name="sun" class="light" />
+	<Icon name="moon" class="dark" />
+</button>
+{/* Inline, so the icon and label match the stored choice before the page paints. */}
+<script is:inline>
+	(() => {
+		const button = document.currentScript.previousElementSibling;
+		const names = { auto: 'System', light: 'Light', dark: 'Dark' };
+		const next = { auto: 'light', light: 'dark', dark: 'auto' };
+		const light = matchMedia('(prefers-color-scheme: light)');
+		const load = () => {
+			try {
+				const t = localStorage.getItem('starlight-theme');
+				return t === 'light' || t === 'dark' ? t : 'auto';
+			} catch {
+				return 'auto';
+			}
+		};
+		const show = (t) => {
+			const label = `Theme: ${names[t]}. Switch to ${names[next[t]]}`;
+			document.querySelectorAll('.tess-theme').forEach((b) => {
+				b.dataset.choice = t;
+				b.setAttribute('aria-label', label);
+				b.title = label;
+			});
+			document.documentElement.dataset.theme = t === 'auto' ? (light.matches ? 'light' : 'dark') : t;
+		};
+		show(load());
+		button.addEventListener('click', () => {
+			const t = next[load()];
+			try {
+				localStorage.setItem('starlight-theme', t === 'auto' ? '' : t);
+			} catch {
+				// storage blocked: the choice lasts for this page only
+			}
+			show(t);
+		});
+		light.addEventListener('change', () => load() === 'auto' && show('auto'));
+	})();
+</script>
+
+<style>
+	.tess-theme {
+		display: flex;
+		padding: 0.5em;
+		margin: -0.5em;
+		border: 0;
+		background: none;
+		color: var(--sl-color-text-accent);
+		font-size: 1rem;
+		cursor: pointer;
+	}
+	.tess-theme:hover {
+		color: var(--sl-color-white);
+	}
+	.tess-theme:focus-visible {
+		outline: 2px solid var(--sl-color-text-accent);
+		outline-offset: 2px;
+		border-radius: 0.25rem;
+	}
+	.tess-theme:not([data-choice='auto']) :global(.auto),
+	.tess-theme:not([data-choice='light']) :global(.light),
+	.tess-theme:not([data-choice='dark']) :global(.dark) {
+		display: none;
+	}
+</style>

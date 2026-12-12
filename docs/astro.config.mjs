@@ -76,6 +76,10 @@ export default defineConfig({
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/arunksoman/tessera' }],
 			editLink: { baseUrl: 'https://github.com/arunksoman/tessera/edit/main/docs/' },
 			customCss: ['./src/styles/custom.css'],
+			components: {
+				ThemeSelect: './src/components/ThemeSelect.astro',
+				MobileMenuFooter: './src/components/MobileMenuFooter.astro'
+			},
 			lastUpdated: true,
 			sidebar: [
 				{ label: 'Start here', items: [{ autogenerate: { directory: 'start' } }] },

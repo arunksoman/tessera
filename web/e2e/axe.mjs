@@ -124,6 +124,24 @@ for (const theme of ['light', 'dark']) {
 		await page.getByRole('menuitem', { name: /structure/i }).first().click();
 		await page.getByRole('tablist', { name: 'Structure sections' }).waitFor();
 	});
+	await screen('theme chosen by hand', async () => {
+		// The button cycles System, Light, Dark; stop on this pass's theme, chosen by hand this time.
+		await page.keyboard.press('Escape');
+		const button = page.getByRole('button', { name: /^Theme: / });
+		for (const [now, next] of [['System', 'Light'], ['Light', 'Dark'], ['Dark', 'System']]) {
+			const label = `Theme: ${now}. Switch to ${next}`;
+			if ((await button.getAttribute('aria-label')) !== label) throw new Error(`theme button says ${await button.getAttribute('aria-label')}, want ${label}`);
+			if ((await button.getAttribute('title')) !== label) throw new Error(`theme tooltip does not match ${label}`);
+			if (now.toLowerCase() === theme) break;
+			await button.click();
+		}
+		const got = await page.evaluate(() => [document.documentElement.dataset.theme, localStorage.getItem('tessera-theme')]);
+		if (got[0] !== theme || got[1] !== theme) throw new Error(`after choosing ${theme}: data-theme ${got[0]}, stored ${got[1]}`);
+		await page.reload();
+		await button.waitFor();
+		if ((await page.evaluate(() => document.documentElement.dataset.theme)) !== theme) throw new Error(`${theme} did not survive a reload`);
+		await button.focus();
+	});
 	await page.close();
 	await srv.stop();
 }

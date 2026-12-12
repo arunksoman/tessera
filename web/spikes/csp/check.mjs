@@ -109,9 +109,10 @@ for (const name of (process.env.BROWSERS ?? 'chromium,firefox,webkit').split(','
   });
   await step('theme switch', async () => {
     // The app's own control first, then the system setting it follows by default.
-    const pick = page.getByRole('combobox', { name: 'Theme' });
-    for (const theme of ['dark', 'light', 'system']) {
-      await pick.selectOption(theme);
+    // System, Light, Dark, and back to System.
+    const pick = page.getByRole('button', { name: /^Theme: / });
+    for (let i = 0; i < 3; i++) {
+      await pick.click();
       await page.waitForTimeout(100);
     }
   });
