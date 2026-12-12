@@ -47,6 +47,12 @@
 	text-align: center;
 }
 
+/* Starlight hides the GitHub link and the theme button below 50rem and puts them at the foot of
+   the menu, where readers miss them. Keep them in the header at every width (issue #204). */
+header .right-group {
+	display: flex;
+}
+
 /* Home page */
 [data-has-hero] .hero {
 	padding-block: clamp(2.5rem, 6vw, 5rem) 1.5rem;
