@@ -200,6 +200,7 @@ Design section 3. Built before the contract is frozen, so plugins built now may 
 - [x] TUI grid with browse, sort, filter, and inline edit with preview
 - [x] TUI connection forms rendered from `Form`
 - [x] Shared action registry and keyboard map from section 12
+- [x] TUI export of a result or a browsed table as CSV, JSON, or JSON Lines, streamed through the engine, asking before it replaces a file
 
 ### Web server
 

@@ -41,6 +41,7 @@ The web app and the TUI share one key map where they can. Use `Cmd` for `Ctrl` o
 | Explain, as text or JSON | `F7`, `F8` |
 | Statement history | `Ctrl+R` |
 | Apply pending edits | `Ctrl+S` |
+| Export a result or table | `Alt+E` |
 | Switch connection | `Alt+C` |
 | Focus tree, editor, grid | `Alt+1`, `Alt+2`, `Alt+3` |
 | Focus next pane | `Shift+Tab` |

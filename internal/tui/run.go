@@ -82,7 +82,7 @@ func (m *Model) onEvent(msg tea.Msg) (tea.Cmd, bool) {
 		}
 	case truncatedMsg:
 		msg.g.truncated = true
-		msg.g.note = fmt.Sprintf("Stopped at %d rows to protect memory. Narrow the query to see the rest.", len(msg.g.rows))
+		msg.g.note = fmt.Sprintf("Stopped at %d rows to protect memory. Alt+E exports every row.", len(msg.g.rows))
 		if msg.finishing {
 			msg.g.note = fmt.Sprintf("Showing the first %d rows. The statement still runs to its end.", len(msg.g.rows))
 		}
@@ -98,6 +98,8 @@ func (m *Model) onEvent(msg tea.Msg) (tea.Cmd, bool) {
 		m.push(newConfirm(msg))
 	case applyDoneMsg:
 		return m.onApplyDone(msg), true
+	case exportDoneMsg:
+		return m.onExportDone(msg), true
 	default:
 		return nil, false
 	}
@@ -139,7 +141,7 @@ func (m *Model) held() int {
 }
 
 // sinkFor streams one statement after another into new grids, stopping each at the caps.
-func (m *Model) sinkFor(t *tab, title func(int) string) (engine.Sink, func(int, bool)) {
+func (m *Model) sinkFor(t *tab, script string, title func(int) string) (engine.Sink, func(int, bool)) {
 	var g *grid
 	budget := engine.NewBudget(engine.ResultRows, min(engine.ResultBytes, max(0, engine.HeldBytes-m.held())))
 	onStop := func(_ int, finishing bool) {
@@ -149,6 +151,7 @@ func (m *Model) sinkFor(t *tab, title func(int) string) (engine.Sink, func(int, 
 		switch {
 		case f.Schema != nil:
 			g = newGrid(title(index), f.Schema.Fields)
+			g.script, g.stmt = script, index
 			m.send(resultStartMsg{t, g})
 		case f.Batch != nil && g != nil:
 			keep, cut := budget.Take(index, f.Batch)
@@ -232,7 +235,7 @@ func (m *Model) runEditor(script bool) tea.Cmd {
 	t.comp = nil
 	m.status = ""
 	ctx := t.begin(m)
-	sink, onStop := m.sinkFor(t, func(i int) string { return fmt.Sprintf("Statement %d", i+1) })
+	sink, onStop := m.sinkFor(t, text, func(i int) string { return fmt.Sprintf("Statement %d", i+1) })
 	opt := engine.RunOptions{Confirm: m.confirmFor(ctx, t.cs), OnStop: onStop, Preview: true}
 	ddl := t.cs.conn.IsDDL(text)
 	m.spawn(func() {
@@ -257,7 +260,7 @@ func (m *Model) explain(asJSON bool) tea.Cmd {
 		format = tile.ExplainJSON
 	}
 	ctx := t.begin(m)
-	sink, onStop := m.sinkFor(t, func(int) string { return "Plan" })
+	sink, onStop := m.sinkFor(t, "", func(int) string { return "Plan" })
 	m.spawn(func() {
 		err := t.cs.conn.Explain(ctx, stmt, format, func(f tile.Frame) error {
 			err := sink(0, f)

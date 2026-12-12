@@ -403,3 +403,32 @@ func (s *sqlWriter) flush() error {
 }
 
 func (s *sqlWriter) End() error { return s.flush() }
+
+// Copy writes every row that run streams into out, then ends it, and returns how many rows it
+// wrote. A stream with no schema still makes a valid empty file.
+func Copy(out Writer, run func(sink func(tile.Frame) error) error) (int64, error) {
+	width := 0
+	var rows int64
+	err := run(func(f tile.Frame) error {
+		switch {
+		case f.Schema != nil:
+			width = len(f.Schema.Fields)
+			return out.Begin(f.Schema.Fields)
+		case f.Batch != nil && width > 0:
+			for i := range f.Batch.Rows {
+				if err := out.Row(f.Batch.Cells[i*width : (i+1)*width]); err != nil {
+					return err
+				}
+				rows++
+			}
+		}
+		return nil
+	})
+	if err == nil && width == 0 {
+		err = out.Begin(nil)
+	}
+	if err == nil {
+		err = out.End()
+	}
+	return rows, err
+}
