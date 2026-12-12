@@ -285,7 +285,12 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 	})
 }
 
-// Run listens, prints the launch URL to out, and serves until ctx ends.
+// shutdownLimit bounds how long Run waits, once ctx ends, for cancelled requests to return.
+var shutdownLimit = 5 * time.Second
+
+// Run listens, prints the launch URL to out, and serves until ctx ends. Ending ctx cancels
+// every request, which stops running statements on the database, and Run returns nil once
+// they have returned, or an error after shutdownLimit.
 // ready, if not nil, gets the launch URL once the server accepts connections.
 func (s *Server) Run(ctx context.Context, out io.Writer, ready func(url string)) error {
 	ln, err := listenHTTP(s.cfg.Addr, net.Listen)
@@ -300,8 +305,18 @@ func (s *Server) Run(ctx context.Context, out io.Writer, ready func(url string))
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
+		// Stopping cancels every request, so running statements stop on the database
+		// instead of holding shutdown until they finish.
+		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
-	defer s.Close()
+	// A request that ignores its cancel would hold Close as well, so a stop that times out
+	// leaves the sessions to the exiting process.
+	stuck := false
+	defer func() {
+		if !stuck {
+			s.Close()
+		}
+	}()
 	if s.api != nil {
 		go func() {
 			t := time.NewTicker(time.Minute)
@@ -331,10 +346,12 @@ func (s *Server) Run(ctx context.Context, out io.Writer, ready func(url string))
 		return err
 	case <-ctx.Done():
 	}
-	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	shutdown, cancel := context.WithTimeout(context.Background(), shutdownLimit)
 	defer cancel()
 	if err := srv.Shutdown(shutdown); err != nil {
-		return err
+		stuck = true
+		srv.Close()
+		return fmt.Errorf("requests still running after %v: %w", shutdownLimit, err)
 	}
 	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
 		return err

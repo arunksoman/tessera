@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/arunksoman/tessera/internal/plugins"
 	"github.com/arunksoman/tessera/internal/store"
@@ -132,9 +133,11 @@ func (a *App) pluginInstall(args []string) error {
 	for _, t := range a.Tiles {
 		in.Builtins = append(in.Builtins, t.Manifest().ID)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
+	// Signals cancel the download and the install, and keep their default, ending the
+	// process, while the prompts wait.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	p, err := in.Resolve(ctx, name, opt)
+	stop()
 	if err != nil {
 		return err
 	}
@@ -161,7 +164,9 @@ func (a *App) pluginInstall(args []string) error {
 	if !*yes && !a.ask("Install? [y/N] ") {
 		return errors.New("not installed")
 	}
+	ctx, stop = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	rec, err := in.Install(ctx, p)
+	stop()
 	if err != nil {
 		return err
 	}

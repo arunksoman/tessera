@@ -2,10 +2,12 @@ package server
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -16,6 +18,8 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/arunksoman/tessera/internal/store"
 )
 
 var assets = fstest.MapFS{
@@ -261,6 +265,97 @@ func TestRunServesUntilCancelled(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not stop")
 	}
+}
+
+// TestRunStopsRunningStatement stops the server while a statement runs: the statement is
+// cancelled on the database, and Run returns without error well before the shutdown limit.
+func TestRunStopsRunningStatement(t *testing.T) {
+	f := newFixture(t, store.Profile{Name: "dev"})
+	stop, execDone := runWithStatement(t, f, "SELECT SLEEP(100)", func() bool { return f.db.ran("SLEEP") })
+	start := time.Now()
+	if err := stop(); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("stopping took %v: it waited instead of cancelling", d)
+	}
+	<-execDone
+	f.db.mu.Lock()
+	defer f.db.mu.Unlock()
+	if !f.db.stopped {
+		t.Fatal("the statement kept running")
+	}
+}
+
+// TestRunStopIsBounded stops the server while a statement ignores its cancel: Run gives
+// up after the shutdown limit and reports it, instead of waiting for the statement.
+func TestRunStopIsBounded(t *testing.T) {
+	old := shutdownLimit
+	shutdownLimit = 200 * time.Millisecond
+	t.Cleanup(func() { shutdownLimit = old })
+	f := newFixture(t, store.Profile{Name: "dev"})
+	t.Cleanup(func() { close(f.db.release) })
+	stop, _ := runWithStatement(t, f, "SELECT HANG", func() bool { return f.db.ran("HANG") })
+	start := time.Now()
+	if err := stop(); err == nil {
+		t.Fatal("Run reported a clean stop while a statement still ran")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("stopping took %v", d)
+	}
+}
+
+// runWithStatement serves f on a real listener, signs in, starts sql in a tab, and waits
+// until started reports it running. stop cancels Run's context and returns its result;
+// execDone closes when the exec request ends.
+func runWithStatement(t *testing.T, f *fixture, sql string, started func() bool) (stop func() error, execDone chan struct{}) {
+	t.Helper()
+	pr, pw := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	done := make(chan error, 1)
+	go func() { done <- f.s.Run(ctx, pw, nil); pw.Close() }()
+	line, err := bufio.NewReader(pr).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	go io.Copy(io.Discard, pr)
+	u, _ := url.Parse(strings.TrimSpace(line[strings.Index(line, "http://"):]))
+	if f.cookies == nil {
+		f.login()
+	}
+	body, _ := json.Marshal(map[string]string{"tab": "stop", "sql": sql})
+	req, _ := http.NewRequest("POST", u.Scheme+"://"+u.Host+"/api/conns/dev/exec", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	for _, c := range f.cookies {
+		req.AddCookie(c)
+	}
+	execDone = make(chan struct{})
+	go func() {
+		defer close(execDone)
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for !started() {
+		if time.Now().After(deadline) {
+			t.Fatal("the statement did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return func() error {
+		cancel()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(10 * time.Second):
+			t.Fatal("Run did not stop")
+			return nil
+		}
+	}, execDone
 }
 
 func TestRunWithTLS(t *testing.T) {

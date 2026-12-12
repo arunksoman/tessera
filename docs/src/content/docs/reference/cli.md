@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-Flags may come before or after positional arguments. `tess help` prints a summary. Exit codes: `0` success, `1` error, `2` usage error, `3` refused by a safety check.
+Flags may come before or after positional arguments. `tess help` prints a summary. Exit codes: `0` success, `1` error, `2` usage error, `3` refused by a safety check. `Ctrl+C` or `SIGTERM` at a password prompt turns echo back on and exits `130` or `143`.
 
 ## tess profile add
 
@@ -107,6 +107,8 @@ tess serve [--addr HOST:PORT] [--tls-cert FILE --tls-key FILE] [--behind-proxy] 
 | `--no-browser` | Print the sign-in link without opening a browser |
 
 A non-loopback address needs TLS or `--behind-proxy`. See [Run tess serve on a server](/guides/deploy/).
+
+`Ctrl+C` or `SIGTERM` stops it, cancelling running statements on the server, and it exits `0`. If a request has still not ended 5 seconds later, it exits `1` without waiting for it.
 
 ## tess plugin
 

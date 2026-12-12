@@ -72,6 +72,8 @@ docker logs tess    # prints the one-time sign-in link
 
 The container's log holds the sign-in link, so keep it private until the link is used. To sign in again, restart the container for a new link.
 
+`docker stop` sends `SIGTERM`. `tess serve` then stops taking requests and cancels the running ones, so their statements stop on the database and open transactions in SQL tabs roll back, and exits `0`, well inside Docker's 10-second grace period. A request that has not ended 5 seconds after its cancel is left behind, and tess exits `1`.
+
 Build the image yourself with `docker buildx build -t tess .` from the repository root.
 
 ## Plugins on a server
