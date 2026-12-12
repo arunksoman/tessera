@@ -11,7 +11,11 @@
 	import StructureTab from '#lib/components/StructureTab.svelte';
 	import TileMark from '#lib/components/TileMark.svelte';
 	import { colorOf, summary } from '#lib/connections.ts';
+	import type { IconName } from '#lib/icons/index.ts';
 	import { app, type Theme } from '#lib/state.svelte.ts';
+	import { nextTheme, themeLabel } from '#lib/theme.ts';
+
+	const themeIcons: Record<Theme, IconName> = { system: 'monitor', light: 'sun', dark: 'moon' };
 
 	let form = $state<{ editing?: Profile } | null>(null);
 	let sidebar = $state(280);
@@ -93,14 +97,9 @@
 			</span>
 			<strong>Tessera</strong>
 			<span class="spacer"></span>
-			<label class="theme">
-				<span class="muted">Theme</span>
-				<select class="input" value={app.theme} onchange={(e) => app.setTheme(e.currentTarget.value as Theme)}>
-					<option value="system">System</option>
-					<option value="light">Light</option>
-					<option value="dark">Dark</option>
-				</select>
-			</label>
+			<button class="btn ghost icon" aria-label={themeLabel(app.theme)} title={themeLabel(app.theme)} onclick={() => app.setTheme(nextTheme(app.theme))}>
+				<Icon name={themeIcons[app.theme]} />
+			</button>
 		</header>
 
 		<aside class="side">
@@ -220,14 +219,6 @@
 	}
 	.spacer {
 		flex: 1;
-	}
-	.theme {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-	}
-	.theme .input {
-		height: 28px;
 	}
 	.side {
 		grid-row: 2;

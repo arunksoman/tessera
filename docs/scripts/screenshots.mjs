@@ -93,7 +93,7 @@ try {
 
     await page.getByTitle('Open a SQL tab on sakila', { exact: true }).click();
     await tree.getByRole('button', { name: 'Expand public' }).click();
-    const film = tree.locator('button.label', { hasText: /^\W*film$/ });
+    const film = tree.locator('button.label', { hasText: /^\W*film\W*$/ });
     await sql(
       'SELECT c.name AS category, count(*) AS films, round(avg(f.rental_rate), 2) AS avg_rate\n' +
         'FROM film f\nJOIN film_category fc USING (film_id)\nJOIN category c USING (category_id)\n' +
