@@ -108,6 +108,8 @@ tess serve [--addr HOST:PORT] [--tls-cert FILE --tls-key FILE] [--behind-proxy] 
 
 A non-loopback address needs TLS or `--behind-proxy`. See [Run tess serve on a server](/guides/deploy/).
 
+`Ctrl+C` or `SIGTERM` stops it, cancelling running statements on the server, and it exits `0`. If a request has still not ended 5 seconds later, it exits `1` without waiting for it.
+
 ## tess plugin
 
 | Command | Meaning |
