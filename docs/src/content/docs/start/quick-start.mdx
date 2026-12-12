@@ -10,6 +10,10 @@ import Screenshot from '../../../components/Screenshot.astro';
 
 This page assumes `tess` is [installed](/start/install/) and on your `PATH`.
 
+<Aside type="tip">Run `tess` with no arguments to be guided through any command, with choices listed as you type. Each step shows the command it builds, so you can type it yourself next time. See [the guided command line](/guides/cli/#guided-command-line).</Aside>
+
+<Screenshot name="tui-guide" alt="Running tess with no arguments: it lists the profile commands after typing pro, with the command built so far above" />
+
 <Steps>
 
 1. **Add a connection profile.** A profile is a saved connection with a name. The password is read from standard input and stored encrypted; it never goes in a flag, your shell history, or the config file.

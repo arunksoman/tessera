@@ -7,6 +7,20 @@ sidebar:
 
 The `tess` command line manages what the [terminal UI](/guides/tui/) and the [web app](/guides/web/) use: profiles, history, the audit log, and plugins. SQL runs in those two. Every command is listed in the [CLI reference](/reference/cli/); this page shows how they fit together.
 
+## Guided command line
+
+Run `tess` with no arguments in a terminal and it guides you through a command. Type to filter the choices, for example `pro` for `profile`, then pick with the arrow keys and `Enter`; `Tab` completes. tess then asks for what the command needs, listing the choices it knows: saved connections, database types, TLS modes, installed plugins, and trusted publishers. `Esc` goes back a step, and `Ctrl+C` quits without running anything.
+
+For `profile add`, the questions are the fields of the chosen database's form, so a plugin's fields are asked too. The password is typed without echo and stored encrypted. Other secret fields, such as a plugin's token, are set in the TUI or the web app.
+
+Every step shows the command built so far, and tess prints the whole command before it runs it, with `--password-stdin` in place of the password, so you can script it next time:
+
+```
+tess profile add app --tile postgres --host db.example.com --user app --password-stdin --database app
+```
+
+Confirmations still apply: `profile rm` asks before it deletes, and `plugin install` and `audit clear` ask as they do when typed. Without a terminal, or with any arguments, nothing is asked, so scripts work as before.
+
 ## Profiles
 
 A profile is a saved connection. Add one with the database's tile and its fields:
