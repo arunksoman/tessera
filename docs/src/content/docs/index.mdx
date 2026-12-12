@@ -51,12 +51,12 @@ Every front-end goes through the same engine, so the safety checks, history, and
 		<Screenshot name="tui-sql" alt="The Tessera terminal UI with a query and its results" />
 	</TabItem>
 	<TabItem label="Command line" icon="seti:powershell">
-		`tess query` streams results as a table, CSV, or JSON, so it fits in scripts and pipelines. Ctrl+C cancels the statement on the server.
+		`tess` manages connections, history, the audit log, and plugins from the shell. Passwords are read without echo and stored encrypted, never in flags.
 
 		```sh
-		tess query -c app "SELECT id, total FROM orders WHERE placed_at > now() - interval '1 day'"
-		tess query -c app -f csv "SELECT * FROM orders" > orders.csv
-		tess query -c app < migrate.sql
+		printf '%s\n' "$DB_PASSWORD" | tess profile add app --tile postgres --host db.example.com --user app --password-stdin
+		tess connect app
+		tess history -c app
 		```
 	</TabItem>
 </Tabs>

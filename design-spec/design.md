@@ -49,7 +49,7 @@ Principles:
 flowchart TB
   subgraph FE["Front-ends (presentation only)"]
     TUI["tess tui<br/>Bubble Tea"]
-    CLI["tess query, connect<br/>scriptable CLI"]
+    CLI["tess profile, connect, history<br/>management CLI"]
     WEB["Browser SPA<br/>Svelte + CodeMirror"]
     DESK["Tessera Desktop<br/>Wails v3 (future)"]
   end
@@ -797,7 +797,7 @@ Every item can change the design, so these run before anything else.
 
 - MySQL and PostgreSQL tiles; TCP, socket, TLS, SSH, password auth, token helper.
 - Saved profiles, keychain, multiple connections.
-- `tess query`, `tess connect`, TUI with tree, editor, and grid.
+- `tess connect` and profile management, TUI with tree, editor, and grid. (A scriptable `tess query` shipped first and was removed in v0.6.4: SQL runs in the TUI and the web app.)
 - `tess serve`, single admin, localhost by default.
 - Editor with autocomplete, tabs, history, cancel, explain as text.
 - Browse with sort and filter. Editing with preview, apply, and rollback.

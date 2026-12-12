@@ -190,10 +190,10 @@ Design section 3. Built before the contract is frozen, so plugins built now may 
 
 ### CLI and TUI
 
-- [x] Subcommands: `tess connect`, `tess query`, `tess history`, `tess audit verify`, profile management
+- [x] Subcommands: `tess connect`, `tess history`, `tess audit verify`, profile management
 - [x] Subcommand: `tess tui`
 - [x] Subcommand: `tess serve`
-- [x] `tess query` output as table, CSV, and JSON, safe in pipes and scripts
+- [x] Remove `tess query` (v0.6.4): SQL runs in the TUI and the web app, and its end-to-end tests run on the engine
 - [x] Lip Gloss theme generated from the shared tokens, with `NO_COLOR` and color fallback
 - [x] TUI layout: tree, editor, grid, status line, environment banner
 - [x] TUI editor with tabs, autocomplete, and cancel

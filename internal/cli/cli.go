@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/signal"
 	"os/user"
 	"slices"
 	"strings"
@@ -18,7 +17,6 @@ import (
 	"golang.org/x/term"
 
 	"github.com/arunksoman/tessera/internal/engine"
-	"github.com/arunksoman/tessera/internal/ioformat"
 	"github.com/arunksoman/tessera/internal/plugins"
 	"github.com/arunksoman/tessera/internal/secrets"
 	"github.com/arunksoman/tessera/internal/store"
@@ -37,7 +35,6 @@ Usage:
   tess connect NAME
   tess tui [NAME]
   tess serve [--addr HOST:PORT] [--tls-cert FILE --tls-key FILE] [--behind-proxy] [--allow-host NAME] [--file-dir DIR] [--no-browser]
-  tess query -c NAME [-f table|csv|json] [--yes] [--raw] [--timeout 30s] [SQL]
   tess history -c NAME [-n 20] | clear [-c NAME]
   tess audit verify | clear [--yes]
   tess plugin install NAME [--from SOURCE] [--sha256 HEX] [--allow-unsigned] [--force [--allow-downgrade]] [--yes] [--serve]
@@ -57,7 +54,7 @@ type App struct {
 	TTY bool
 }
 
-// Exit codes: 0 ok, 1 runtime error, 2 usage error, 3 refused by the safety gate.
+// Exit codes: 0 ok, 1 runtime error, 2 usage error, 3 declined at a confirmation.
 const (
 	exitOK = iota
 	exitError
@@ -82,7 +79,8 @@ func (a *App) Run(args []string) int {
 	case "connect":
 		err = a.connect(args[1:])
 	case "query":
-		err = a.query(args[1:])
+		// shortcut: remove this notice in the release after v0.6.4.
+		err = usageErr("tess query was removed in v0.6.4: run SQL in tess tui or tess serve, or with the database's own client")
 	case "history":
 		err = a.history(args[1:])
 	case "audit":
@@ -113,8 +111,8 @@ func (a *App) finish(err error) int {
 	case errors.As(err, &ue):
 		fmt.Fprintf(a.Stderr, "tess: %s\n\n%s", ue.msg, usage)
 		return exitUsage
-	case errors.Is(err, engine.ErrReadOnly), errors.Is(err, engine.ErrNeedsConfirm), errors.Is(err, engine.ErrDeclined):
-		fmt.Fprintf(a.Stderr, "tess: refused: %v\n", err)
+	case errors.Is(err, engine.ErrDeclined):
+		fmt.Fprintf(a.Stderr, "tess: %v\n", err)
 		return exitRefused
 	}
 	fmt.Fprintf(a.Stderr, "tess: %v\n", err)
@@ -379,119 +377,6 @@ func (a *App) connect(args []string) error {
 	return nil
 }
 
-func (a *App) query(args []string) error {
-	fs := a.flags("query")
-	name := fs.String("c", "", "profile name")
-	format := fs.String("f", "table", "table, csv, or json")
-	yes := fs.Bool("yes", false, "answer yes to confirmations")
-	raw := fs.Bool("raw", false, "keep spreadsheet formulas in CSV instead of neutralizing them")
-	timeout := fs.Duration("timeout", 0, "cancel after this long")
-	rest, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if *name == "" {
-		return usageErr("query needs -c PROFILE")
-	}
-	var text string
-	fromStdin := false
-	switch len(rest) {
-	case 0:
-		b, err := io.ReadAll(a.Stdin)
-		if err != nil {
-			return err
-		}
-		text, fromStdin = string(b), true
-	case 1:
-		text = rest[0]
-	default:
-		return usageErr("query takes one SQL argument: quote it")
-	}
-	newWriter, err := writerFor(*format, *raw)
-	if err != nil {
-		return err
-	}
-
-	// Ctrl-C cancels the statement on the server, not only this process.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
-	if *timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, *timeout)
-		defer cancel()
-	}
-	c, done, err := a.open(ctx, *name)
-	if err != nil {
-		return err
-	}
-	defer done()
-
-	out := bufio.NewWriter(a.Stdout)
-	defer out.Flush()
-	var w ioformat.Writer
-	sink := func(_ int, f tile.Frame) error {
-		switch {
-		case f.Schema != nil:
-			w = newWriter(out)
-			return w.Begin(f.Schema.Fields)
-		case f.Batch != nil:
-			cols := len(f.Batch.Cells) / max(f.Batch.Rows, 1)
-			for r := range f.Batch.Rows {
-				if err := w.Row(f.Batch.Cells[r*cols : (r+1)*cols]); err != nil {
-					return err
-				}
-			}
-		case f.Done != nil:
-			if w != nil {
-				err := w.End()
-				w = nil
-				return err
-			}
-			if f.Done.HasAffected {
-				fmt.Fprintf(a.Stderr, "%d rows affected\n", f.Done.RowsAffected)
-			}
-		}
-		return nil
-	}
-	return c.Run(ctx, text, engine.RunOptions{Confirm: a.confirmer(*yes, fromStdin, *name)}, sink)
-}
-
-func writerFor(format string, raw bool) (func(io.Writer) ioformat.Writer, error) {
-	switch format {
-	case "table":
-		return ioformat.NewTable, nil
-	case "csv":
-		return func(w io.Writer) ioformat.Writer { return ioformat.NewCSV(w, !raw) }, nil
-	case "json":
-		return ioformat.NewJSON, nil
-	}
-	return nil, usageErr("-f must be table, csv, or json, got %q", format)
-}
-
-// confirmer returns nil when nobody can answer, so the gate refuses rather than guesses.
-func (a *App) confirmer(yes, stdinUsed bool, profile string) engine.Confirm {
-	if yes {
-		return func(p engine.Prompt) bool {
-			fmt.Fprintf(a.Stderr, "confirmed by --yes: %s\n", p.Class.Reason)
-			return true
-		}
-	}
-	if stdinUsed || !a.TTY {
-		return nil
-	}
-	return func(p engine.Prompt) bool {
-		fmt.Fprintf(a.Stderr, "%s\n  %s\n", p.Class.Reason, p.Statement)
-		want := "yes"
-		if p.Env == engine.EnvProduction {
-			fmt.Fprintf(a.Stderr, "This connection is tagged PRODUCTION.\n")
-			want = profile
-		}
-		fmt.Fprintf(a.Stderr, "Type %q to run it: ", want)
-		line, _ := bufio.NewReader(a.Stdin).ReadString('\n')
-		return strings.TrimSpace(line) == want
-	}
-}
-
 func (a *App) history(args []string) error {
 	fs := a.flags("history")
 	name := fs.String("c", "", "profile name")
@@ -539,7 +424,7 @@ func (a *App) tui(args []string) error {
 		return usageErr("tui takes at most one profile name")
 	}
 	if !a.TTY {
-		return errors.New("tui needs a terminal: use tess query in scripts")
+		return errors.New("tui needs a terminal")
 	}
 	st, vault, err := a.openStore()
 	if err != nil {

@@ -103,25 +103,18 @@ Its language has five commands, one per line:
 	go build -ldflags "-X main.version=0.1.0" -o tess-kv .
 	tess plugin install kv --yes --allow-unsigned --from ./tess-kv
 	tess profile add notes --tile kv --set path=$PWD/notes.json
-	printf 'SET a 1\nSET b two words\nKEYS\n' | tess query -c notes
+	tess tui notes
 	```
 
+	In the editor, run the script with `F6`:
+
 	```
-	1 rows affected
-	1 rows affected
-	 key | value
-	-----+----------
-	 a   | 1
-	 b   | two words
-	(2 rows)
+	SET a 1
+	SET b two words
+	KEYS
 	```
 
-	The safety gate already applies to your language:
-
-	```sh
-	tess query -c notes "CLEAR"
-	# tess: refused: this statement needs confirmation: CLEAR removes every key
-	```
+	The grid shows `a` and `b` with their values. The safety gate already applies to your language: running `CLEAR` asks you to confirm, because the plugin classifies it as destructive.
 
 </Steps>
 

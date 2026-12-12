@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,9 +10,36 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/arunksoman/tessera/internal/engine"
+	"github.com/arunksoman/tessera/internal/ioformat"
 	"github.com/arunksoman/tessera/internal/plugins"
 	"github.com/arunksoman/tessera/internal/store"
+	"github.com/arunksoman/tessera/tile"
 )
+
+// runThrough runs text on a profile through the engine tess builds, installed plugins
+// included, and returns the result as CSV.
+func runThrough(t *testing.T, profile, text string) string {
+	t.Helper()
+	a := &App{Stdout: io.Discard, Stderr: io.Discard, Version: "test"}
+	e, done, err := a.OpenEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	conn, err := e.Open(context.Background(), profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var b strings.Builder
+	if _, err := ioformat.Copy(ioformat.NewCSV(&b, true), func(sink func(tile.Frame) error) error {
+		return conn.Run(context.Background(), text, engine.RunOptions{}, func(_ int, f tile.Frame) error { return sink(f) })
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
 
 func TestPluginTrust(t *testing.T) {
 	env(t)
@@ -87,9 +116,8 @@ func TestPluginEndToEnd(t *testing.T) {
 	if r.code != exitOK {
 		t.Fatalf("%+v", r)
 	}
-	r = tess("", "query", "-c", "cache", "-f", "csv", "rows 2")
-	if r.code != exitOK || r.stdout != "n\n1\n2\n" {
-		t.Fatalf("query through plugin: %+v", r)
+	if got := runThrough(t, "cache", "rows 2"); got != "n\n1\n2\n" {
+		t.Fatalf("query through plugin: %q", got)
 	}
 	if r := tess("", "plugin", "remove", "kv"); r.code != exitOK {
 		t.Fatal(r)

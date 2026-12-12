@@ -103,52 +103,27 @@ func TestProfileAddValidates(t *testing.T) {
 	}
 }
 
-func TestQueryValidates(t *testing.T) {
+// tess query is gone. For one release, calling it says where SQL runs now.
+func TestQueryIsRemoved(t *testing.T) {
 	env(t)
-	if r := tess("", "query", "SELECT 1"); r.code != exitUsage || !strings.Contains(r.err, "-c PROFILE") {
-		t.Fatalf("%+v", r)
+	for _, args := range [][]string{{"query"}, {"query", "-c", "dev", "SELECT 1"}} {
+		r := tess("SELECT 1", args...)
+		if r.code != exitUsage || !strings.Contains(r.err, "tess query was removed") || !strings.Contains(r.err, "tess tui") || !strings.Contains(r.err, "tess serve") || r.stdout != "" {
+			t.Fatalf("%v: %+v", args, r)
+		}
 	}
-	if r := tess("", "query", "-c", "x", "-f", "xml", "SELECT 1"); r.code != exitUsage {
-		t.Fatalf("%+v", r)
-	}
-	if r := tess("", "query", "-c", "missing", "SELECT 1"); r.code != exitError || !strings.Contains(r.err, `no profile named "missing"`) {
-		t.Fatalf("%+v", r)
+	if r := tess("", "help"); strings.Contains(r.stdout, "query") {
+		t.Fatalf("usage still lists query: %s", r.stdout)
 	}
 }
 
-func TestConfirmerRules(t *testing.T) {
-	drop := engine.Prompt{Statement: "DROP TABLE t", Class: tile.Classification{Risk: tile.RiskDestructive, Reason: "DROP removes data"}}
-	prod := drop
-	prod.Env = engine.EnvProduction
-	app := func(stdin string, tty bool) (*App, *bytes.Buffer) {
-		var errb bytes.Buffer
-		return &App{Stdin: strings.NewReader(stdin), Stdout: &bytes.Buffer{}, Stderr: &errb, TTY: tty}, &errb
-	}
-
-	if a, _ := app("yes\n", false); a.confirmer(false, false, "dev") != nil {
-		t.Error("without a terminal nobody can answer, so it must refuse")
-	}
-	if a, _ := app("yes\n", true); a.confirmer(false, true, "dev") != nil {
-		t.Error("when SQL came from stdin, stdin cannot also answer")
-	}
-	if a, _ := app("yes\n", true); !a.confirmer(false, false, "dev")(drop) {
-		t.Error("typing yes must confirm")
-	}
-	if a, _ := app("y\n", true); a.confirmer(false, false, "dev")(drop) {
-		t.Error("only the exact word confirms")
-	}
-	if a, _ := app("yes\n", true); a.confirmer(false, false, "prod-db")(prod) {
-		t.Error("production needs the profile name, not yes")
-	}
-	a, errb := app("prod-db\n", true)
-	if !a.confirmer(false, false, "prod-db")(prod) {
-		t.Error("the profile name must confirm on production")
-	}
-	if !strings.Contains(errb.String(), "PRODUCTION") || !strings.Contains(errb.String(), "DROP TABLE t") {
-		t.Errorf("prompt must show the statement and the environment: %q", errb.String())
-	}
-	if a, _ := app("", false); !a.confirmer(true, true, "dev")(prod) {
-		t.Error("--yes must confirm for scripts")
+// Answering no at a confirmation exits 3, so a script can tell it from a failure.
+func TestDeclinedExitsThree(t *testing.T) {
+	env(t)
+	var out, errb bytes.Buffer
+	a := &App{Stdin: strings.NewReader("n\n"), Stdout: &out, Stderr: &errb, TTY: true}
+	if code := a.Run([]string{"audit", "clear"}); code != exitRefused || !strings.Contains(errb.String(), "declined") {
+		t.Fatalf("%d %q", code, errb.String())
 	}
 }
 
