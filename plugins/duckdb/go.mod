@@ -2,7 +2,7 @@ module github.com/arunksoman/tessera/plugins/duckdb
 
 go 1.26.7
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/arunksoman/tessera v0.0.0
