@@ -33,6 +33,7 @@ func init() {
 		{"Switch connection", []string{"alt+c"}, (*Model).openConnections},
 		{"New connection", nil, (*Model).openNewConnection},
 		{"Apply pending edits", []string{"ctrl+s"}, (*Model).applyPending},
+		{"Export result or table", []string{"alt+e"}, (*Model).openExport},
 		{"Focus tree", []string{"alt+1"}, func(m *Model) tea.Cmd { return m.setFocus(focusTree) }},
 		{"Focus editor", []string{"alt+2"}, func(m *Model) tea.Cmd { return m.setFocus(focusEditor) }},
 		{"Focus grid", []string{"alt+3"}, func(m *Model) tea.Cmd { return m.setFocus(focusGrid) }},
