@@ -2,7 +2,7 @@ module github.com/arunksoman/tessera/plugins/duckdb
 
 go 1.26.7
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/arunksoman/tessera v0.0.0
@@ -33,7 +33,7 @@ require (
 	go.duckdb.org/libduckdb/linux-amd64 v0.20001.0 // indirect
 	go.duckdb.org/libduckdb/linux-arm64 v0.20001.0 // indirect
 	go.duckdb.org/libduckdb/windows-amd64 v0.20001.0 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/exp v0.0.0-20260112195511-716be5621a96 // indirect
 	golang.org/x/mod v0.42.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
