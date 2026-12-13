@@ -77,6 +77,7 @@ export default defineConfig({
 			editLink: { baseUrl: 'https://github.com/arunksoman/tessera/edit/main/docs/' },
 			customCss: ['./src/styles/custom.css'],
 			components: {
+				Header: './src/components/Header.astro',
 				ThemeSelect: './src/components/ThemeSelect.astro',
 				MobileMenuFooter: './src/components/MobileMenuFooter.astro'
 			},
