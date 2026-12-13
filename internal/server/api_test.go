@@ -68,6 +68,7 @@ type execEvent struct {
 	InTx        bool       `json:"inTx"`
 	Finishing   bool       `json:"finishing"`
 	DDL         bool       `json:"ddl"`
+	Stale       bool       `json:"stale"`
 }
 
 type fieldOut struct {
@@ -619,6 +620,84 @@ func TestExecManualCommitAfterCancel(t *testing.T) {
 	}
 	if begins != 1 {
 		t.Fatalf("BEGIN ran %d times, and a second one commits on MySQL", begins)
+	}
+}
+
+// A changed connection takes effect in each tab at its next run, except in a tab with an open
+// transaction, which keeps the old connection until the transaction ends and says so.
+func TestChangedProfileTakesEffect(t *testing.T) {
+	f := newFixture(t, store.Profile{Name: "dev", Values: map[string]string{"host": "a"}})
+	f.login()
+	f.exec("dev", "idle", "SELECT 1")
+	if _, evs, _ := f.execWith("dev", map[string]any{"tab": "tx", "sql": "INSERT INTO items VALUES (1)", "begin": "BEGIN"}); !evs[len(evs)-1].InTx {
+		t.Fatalf("%+v", evs)
+	}
+	opens := f.db.openCount()
+
+	save := map[string]any{"tile": "fake", "from": "dev", "values": map[string]string{"host": "b"}}
+	if code := f.call("PUT", "/api/profiles/dev", save, nil); code != http.StatusOK {
+		t.Fatalf("save: %d", code)
+	}
+	opens = f.db.openCount() // saving tries the new settings
+	code, evs, _ := f.exec("dev", "idle", "SELECT 1")
+	if code != http.StatusOK || f.db.openCount() != opens+1 || evs[len(evs)-1].Stale {
+		t.Fatalf("an idle tab kept the old connection: %d, opens %d of %d, %+v", code, f.db.openCount(), opens+1, evs)
+	}
+	opens++
+
+	_, evs, _ = f.exec("dev", "tx", "SELECT 1")
+	if last := evs[len(evs)-1]; !last.InTx || !last.Stale || f.db.openCount() != opens {
+		t.Fatalf("a tab in a transaction must keep it and say it uses the old settings: %+v", last)
+	}
+	_, evs, _ = f.exec("dev", "tx", "COMMIT")
+	if last := evs[len(evs)-1]; last.InTx || !last.Stale {
+		t.Fatalf("%+v", last)
+	}
+	_, evs, _ = f.exec("dev", "tx", "SELECT 1")
+	if last := evs[len(evs)-1]; last.Stale {
+		t.Fatalf("after its transaction the tab must move to the new settings: %+v", last)
+	}
+
+	// Deleted and created again, the connection's tabs get the new one.
+	opens = f.db.openCount()
+	if code := f.call("DELETE", "/api/profiles/dev", nil, nil); code != http.StatusNoContent {
+		t.Fatalf("delete: %d", code)
+	}
+	if code := f.call("PUT", "/api/profiles/dev", map[string]any{"tile": "fake", "values": map[string]string{"host": "c"}}, nil); code != http.StatusOK {
+		t.Fatalf("create: %d", code)
+	}
+	opens = f.db.openCount()
+	if _, evs, _ := f.exec("dev", "idle", "SELECT 1"); f.db.openCount() != opens+1 || evs[len(evs)-1].Stale {
+		t.Fatalf("a recreated connection reused the old one: %+v", evs)
+	}
+}
+
+// When the connection under a tab ends, as when its plugin crashes, the tab is told its session
+// was lost, and the next run starts again on a new connection.
+func TestLostConnectionSaysSo(t *testing.T) {
+	f := newFixture(t, store.Profile{Name: "dev"})
+	f.login()
+	if _, evs, _ := f.execWith("dev", map[string]any{"tab": "t1", "sql": "INSERT INTO items VALUES (1)", "begin": "BEGIN"}); !evs[len(evs)-1].InTx {
+		t.Fatalf("%+v", evs)
+	}
+	f.db.crash()
+	var state map[string]bool
+	if f.call("GET", "/api/conns/dev/tabs/t1", nil, &state); state["inTx"] {
+		t.Fatal("a lost session has no transaction")
+	}
+	code, _, e := f.exec("dev", "t1", "SELECT 1")
+	if code != http.StatusConflict || e["code"] != "lost" || !strings.Contains(e["error"].(string), "lost") {
+		t.Fatalf("%d %v", code, e)
+	}
+	opens := f.db.openCount()
+	code, evs, _ := f.exec("dev", "t1", "SELECT 1")
+	if code != http.StatusOK || evs[len(evs)-1].InTx || f.db.openCount() != opens+1 {
+		t.Fatalf("the next run must start on a new connection: %d %+v", code, evs)
+	}
+	// Tree requests, which share the connection, move on too.
+	f.db.crash()
+	if code := f.call("POST", "/api/conns/dev/tree", map[string]any{}, nil); code != http.StatusOK {
+		t.Fatalf("tree after a crash: %d", code)
 	}
 }
 

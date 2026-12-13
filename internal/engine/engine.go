@@ -269,6 +269,21 @@ func (e *Engine) Tiles() []tile.Tile {
 
 func (c *Conn) Close() error { return c.conn.Close() }
 
+// Lost reports whether the connection ended on its own, as one served by a plugin does when the
+// plugin's process exits. Only such connections tell, through a Done channel.
+func (c *Conn) Lost() bool {
+	d, ok := c.conn.(interface{ Done() <-chan struct{} })
+	if !ok {
+		return false
+	}
+	select {
+	case <-d.Done():
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *Conn) Profile() store.Profile { return c.profile }
 
 func (c *Conn) Ping(ctx context.Context) error { return c.conn.Ping(ctx) }

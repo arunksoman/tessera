@@ -706,3 +706,14 @@ func TestBrowsePagesAreBoundedInBytes(t *testing.T) {
 	a.see("row 1 of 128+")
 	a.gone("Filter to see the rest.")
 }
+
+// Editing a connection that has open tabs says those tabs keep the old settings.
+func TestEditingAnOpenConnectionSaysTabsKeepOldSettings(t *testing.T) {
+	a := connected(t, newFakeDB(1), fakeProfile)
+	a.keys("alt+c")
+	a.see("Connections")
+	a.keys("ctrl+e")
+	a.see("Edit dev")
+	a.keys("ctrl+s")
+	a.see("tabs open on dev keep the old settings")
+}

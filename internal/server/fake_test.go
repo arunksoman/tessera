@@ -31,10 +31,13 @@ type fakeDB struct {
 	inserted []tile.Value
 	// release ends HANG statements, which ignore their cancel.
 	release chan struct{}
+	opens   int
+	// done ends the connections opened so far, as a crashed plugin does.
+	done chan struct{}
 }
 
 func newFakeDB(n int) *fakeDB {
-	db := &fakeDB{release: make(chan struct{})}
+	db := &fakeDB{release: make(chan struct{}), done: make(chan struct{})}
 	for i := 1; i <= n; i++ {
 		db.rows = append(db.rows, []string{strconv.Itoa(i), "name" + strconv.Itoa(i)})
 	}
@@ -94,10 +97,30 @@ func (f fakeTile) Open(ctx context.Context, _ tile.ConnConfig, env tile.Env) (ti
 	if f.db.failOpen {
 		return nil, context.DeadlineExceeded
 	}
-	return fakeConn{f.db}, nil
+	f.db.opens++
+	return fakeConn{f.db, f.db.done}, nil
 }
 
-type fakeConn struct{ db *fakeDB }
+// crash ends every connection opened so far; later ones work.
+func (db *fakeDB) crash() {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	close(db.done)
+	db.done = make(chan struct{})
+}
+
+func (db *fakeDB) openCount() int {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	return db.opens
+}
+
+type fakeConn struct {
+	db   *fakeDB
+	done chan struct{}
+}
+
+func (c fakeConn) Done() <-chan struct{} { return c.done }
 
 var fakeDialect = sqlgen.Dialect{
 	Quote: func(s string) string { return `"` + s + `"` },

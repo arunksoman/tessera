@@ -16,7 +16,11 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/arunksoman/tessera/internal/engine"
+	"github.com/arunksoman/tessera/internal/secrets"
+	"github.com/arunksoman/tessera/internal/store"
 	"github.com/arunksoman/tessera/tile"
 )
 
@@ -536,5 +540,68 @@ func TestDowngradeCheckSkipsUnversioned(t *testing.T) {
 	os.WriteFile(filepath.Join(in.Root, "redis", recordFile), []byte("{"), 0o600)
 	if _, err := in.Resolve(context.Background(), "redis", Options{From: src, Force: true}); err != nil {
 		t.Fatalf("over a broken record: %v", err)
+	}
+}
+
+// A plugin that crashes must not leave the manager handing out its dead connection: the next
+// request starts the plugin again.
+func TestCrashedPluginRestarts(t *testing.T) {
+	in := &Installer{Root: t.TempDir()}
+	bin := filepath.Join(t.TempDir(), "build")
+	os.WriteFile(bin, fakeBinary, 0o700)
+	if _, err := install(t, in, "kv", Options{From: bin, AllowUnsigned: true}); err != nil {
+		t.Fatal(err)
+	}
+	tiles, errs := Load(in.Root, nil, "")
+	if len(errs) > 0 || len(tiles) != 1 {
+		t.Fatalf("load = %v, %v", tiles, errs)
+	}
+	pt := tiles[0]
+	defer pt.Close()
+
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	vault, err := secrets.OpenVault(dir, make([]byte, secrets.KeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveProfile(store.Profile{Name: "kv", Tile: "kv"}, store.SaveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := vault.Set(engine.SecretName("kv", "password"), []byte("pw")); err != nil {
+		t.Fatal(err)
+	}
+	m := engine.NewManager(engine.New(st, vault, "tester", AsTile(pt)), 4, time.Minute)
+	defer m.Close()
+	ctx := context.Background()
+	c, release, err := m.Acquire(ctx, "kv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+
+	pt.mu.Lock()
+	p := pt.proc
+	pt.mu.Unlock()
+	p.cmd.Process.Kill()
+	<-p.client.Done()
+	if !c.Lost() {
+		t.Fatal("the connection of a killed plugin is not lost")
+	}
+
+	fresh, release, err := m.Acquire(ctx, "kv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if fresh == c {
+		t.Fatal("the dead connection was handed out again")
+	}
+	if err := fresh.Ping(ctx); err != nil {
+		t.Fatalf("the restarted plugin does not answer: %v", err)
 	}
 }
