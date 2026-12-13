@@ -143,6 +143,7 @@ Design section 3. Built before the contract is frozen, so plugins built now may 
 - [x] Test MD5, cert, and peer auth
 - [ ] Token helper passwords
 - [x] Streaming execution with `ResultReader` in text format
+- [x] Refuse `COPY FROM STDIN` and `COPY TO STDOUT`, which `ExecParams` cannot carry, with a message naming Import, export, and `\copy`
 - [x] Object tree: schema, table, view, plus columns and indexes through `Describe`
 - [x] Add functions, procedures, and aggregates to the tree, with parameters and result types
 - [x] List `pg_catalog` and `information_schema` after user schemas

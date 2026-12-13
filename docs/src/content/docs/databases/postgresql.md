@@ -62,3 +62,12 @@ Not tested: encrypted client keys, LDAP, PAM, RADIUS, GSSAPI, and cloud login to
 - **Binary:** `bytea` values are their bytes, not the `\x…` hex text PostgreSQL sends, so they edit, filter, and export as bytes, under either `bytea_output` setting. An SQL export writes them as `'\x…'` literals. Before v0.6.2, an SQL export of a `bytea` column held the hex text encoded a second time, so loading it stored different bytes; export those tables again.
 
 Connection settings are passed field by field through an allowlist, never as a connection string you supply, and the password is set after parsing, so it cannot appear in a parse error.
+
+## COPY and pg_dump files
+
+`COPY` to or from a file on the server works as the server allows, which needs superuser or the `pg_read_server_files` and `pg_write_server_files` roles. `COPY ... FROM STDIN` and `COPY ... TO STDOUT` stream their data through the client, which tess does not do, so it refuses them with an error and the session goes on working:
+
+- To load a CSV or JSON file into a table, use **Import data…** on the table in the web app, or psql's `\copy`.
+- To get rows out, run the query, such as `SELECT * FROM t` instead of `COPY t TO STDOUT`, and export the result.
+
+A plain-format `pg_dump` file holds its rows as `COPY ... FROM stdin` blocks, so load it with `psql -f dump.sql`, not in a SQL tab. `pg_dump --inserts` writes `INSERT` statements instead; recent versions of `pg_dump` also write psql commands such as `\restrict`, which a SQL tab cannot run, so remove those lines before running the file in tess.

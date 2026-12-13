@@ -212,6 +212,14 @@ func (s *session) InTx(context.Context) (bool, error) {
 }
 
 func (s *session) Execute(ctx context.Context, req tile.Request) (tile.ResultStream, error) {
+	// pgconn does not speak the copy sub-protocol in ExecParams: FROM STDIN would wait forever,
+	// and TO STDOUT would drop its rows.
+	switch sqlish.Postgres.ClientCopy(req.Text) {
+	case "STDIN":
+		return nil, errors.New(`postgres: COPY FROM STDIN is not supported here: load the file with Import, or use psql's \copy`)
+	case "STDOUT":
+		return nil, errors.New(`postgres: COPY TO STDOUT is not supported here: run the query and export the result, or use psql's \copy`)
+	}
 	args := make([][]byte, len(req.Args))
 	for i, a := range req.Args {
 		switch a.Kind {
