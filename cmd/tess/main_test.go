@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/arunksoman/tessera/internal/cli"
+	"github.com/arunksoman/tessera/internal/store"
 )
 
 func runTess(ctx context.Context, stdout io.Writer, args ...string) (int, string) {
@@ -198,4 +199,26 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
+}
+
+// A shipped tile's plain fields must be storable: the store refuses names that look like
+// secrets, so a field named like one would make its profiles unsavable.
+func TestBuiltinFieldsAreNotRefusedAsSecrets(t *testing.T) {
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, tl := range builtinTiles {
+		m := tl.Manifest()
+		for _, f := range m.ConnForm.Fields {
+			if f.Type == "secret" {
+				continue
+			}
+			p := store.Profile{Name: "x", Tile: m.ID, Values: map[string]string{f.Name: "v"}}
+			if err := s.SaveProfile(p, store.SaveOptions{Replace: true}); err != nil {
+				t.Errorf("%s field %q: %v", m.ID, f.Name, err)
+			}
+		}
+	}
 }

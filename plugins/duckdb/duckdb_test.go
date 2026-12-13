@@ -623,3 +623,23 @@ func TestPasswordsStayOutOfHistory(t *testing.T) {
 		t.Fatalf("audit = %d, %v", n, err)
 	}
 }
+
+// The store refuses field names that look like secrets, so a plain field named like one would
+// make every DuckDB profile unsavable.
+func TestFieldsAreNotRefusedAsSecrets(t *testing.T) {
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	m := Tile{}.Manifest()
+	for _, f := range m.ConnForm.Fields {
+		if f.Type == "secret" {
+			continue
+		}
+		p := store.Profile{Name: "x", Tile: m.ID, Values: map[string]string{f.Name: "v"}}
+		if err := s.SaveProfile(p, store.SaveOptions{Replace: true}); err != nil {
+			t.Errorf("field %q: %v", f.Name, err)
+		}
+	}
+}

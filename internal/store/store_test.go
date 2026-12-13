@@ -45,10 +45,17 @@ func TestProfileRefusesSecretsInConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	for _, key := range []string{"password", "Password", "sslpassword", "db_passwd", "secret", "token"} {
-		err := s.SaveProfile(Profile{Name: "x", Tile: "postgres", Values: map[string]string{key: "hunter2"}}, SaveOptions{})
+	for _, key := range []string{"password", "Password", "sslpassword", "db_passwd", "secret", "token",
+		"apikey", "api_key", "apiKey", "APIKEY", "x_api_key", "api-key", "credential", "credentials", "Credentials"} {
+		err := s.SaveProfile(Profile{Name: "x", Tile: "postgres", Values: map[string]string{key: "hunter2"}}, SaveOptions{Replace: true})
 		if err == nil {
 			t.Errorf("%s accepted into the plaintext config", key)
+		}
+	}
+	// Plain key names stay allowed: sslkey and tlskey are paths to client key files.
+	for _, key := range []string{"key", "sslkey", "tlskey", "keyfile", "api", "host"} {
+		if err := s.SaveProfile(Profile{Name: "x", Tile: "postgres", Values: map[string]string{key: "v"}}, SaveOptions{Replace: true}); err != nil {
+			t.Errorf("%s refused: %v", key, err)
 		}
 	}
 }

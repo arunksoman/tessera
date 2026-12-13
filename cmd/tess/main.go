@@ -24,6 +24,9 @@ import (
 // version is set at release with -ldflags.
 var version = "dev"
 
+// builtinTiles are the compiled-in tiles, listed here so what ships is visible in one place.
+var builtinTiles = []tile.Tile{postgres.Tile{}, mysql.Tile{}, sqlite.Tile{}}
+
 func main() {
 	// Every log line, including net/http's through the standard log package, passes the
 	// redacting handler, so a password in an error or URL does not reach the terminal or a file.
@@ -32,8 +35,7 @@ func main() {
 		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 		Version: version,
 		TTY:     term.IsTerminal(int(os.Stdin.Fd())),
-		// The compiled-in tiles, listed here so what ships is visible in one place.
-		Tiles: []tile.Tile{postgres.Tile{}, mysql.Tile{}, sqlite.Tile{}},
+		Tiles:   builtinTiles,
 	}
 	if len(os.Args) == 1 && !term.IsTerminal(int(os.Stdout.Fd())) {
 		// Bare tess guides only on a terminal it can draw on; redirected, it prints the usage.
