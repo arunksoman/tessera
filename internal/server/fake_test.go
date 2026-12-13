@@ -29,10 +29,12 @@ type fakeDB struct {
 	failOpen bool
 	files    *tile.FileLimit
 	inserted []tile.Value
+	// release ends HANG statements, which ignore their cancel.
+	release chan struct{}
 }
 
 func newFakeDB(n int) *fakeDB {
-	db := &fakeDB{}
+	db := &fakeDB{release: make(chan struct{})}
 	for i := 1; i <= n; i++ {
 		db.rows = append(db.rows, []string{strconv.Itoa(i), "name" + strconv.Itoa(i)})
 	}
@@ -212,6 +214,8 @@ func (s fakeSession) Execute(ctx context.Context, req tile.Request) (tile.Result
 	switch {
 	case strings.Contains(req.Text, "SLEEP"):
 		st.block = true
+	case strings.Contains(req.Text, "HANG"):
+		st.hang = true
 	case strings.HasPrefix(req.Text, "UPDATE"):
 		st.write = true
 		if !s.db.conflict {
@@ -273,6 +277,7 @@ type fakeStream struct {
 	cells    []tile.Value
 	width    int
 	block    bool
+	hang     bool
 	write    bool
 	control  bool
 	affected int64
@@ -287,6 +292,10 @@ func (s *fakeStream) Close() error { return nil }
 const batchRows = 100
 
 func (s *fakeStream) Next(context.Context) (tile.Frame, error) {
+	if s.hang {
+		<-s.db.release
+		return tile.Frame{}, io.EOF
+	}
 	if s.block {
 		<-s.ctx.Done()
 		s.db.mu.Lock()

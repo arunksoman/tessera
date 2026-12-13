@@ -180,6 +180,11 @@ func TestServeStartsAndStops(t *testing.T) {
 
 // TestMain keeps tests away from the real config directory and OS keychain.
 func TestMain(m *testing.M) {
+	if os.Getenv("TESS_TEST_MAIN") == "1" {
+		// A test runs this binary as tess, in the parent's config directory, to see how the
+		// real process behaves.
+		main()
+	}
 	dir, err := os.MkdirTemp("", "tess-main-test")
 	if err != nil {
 		panic(err)

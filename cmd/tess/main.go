@@ -28,7 +28,6 @@ func main() {
 	// Every log line, including net/http's through the standard log package, passes the
 	// redacting handler, so a password in an error or URL does not reach the terminal or a file.
 	slog.SetDefault(slog.New(secrets.NewLogHandler(slog.NewTextHandler(os.Stderr, nil))))
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	app := &cli.App{
 		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 		Version: version,
@@ -36,13 +35,20 @@ func main() {
 		// The compiled-in tiles, listed here so what ships is visible in one place.
 		Tiles: []tile.Tile{postgres.Tile{}, mysql.Tile{}, sqlite.Tile{}},
 	}
-	code := run(ctx, app, os.Args[1:])
-	stop()
-	os.Exit(code)
+	ctx := context.Background()
+	if len(os.Args) > 1 && os.Args[1] == "serve" {
+		// Only serve catches the signals here. Other commands leave them to their default,
+		// ending the process, unless they catch them to cancel work, as query does.
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		// After the first, a second signal ends the process at once.
+		context.AfterFunc(ctx, stop)
+	}
+	os.Exit(run(ctx, app, os.Args[1:]))
 }
 
-// run returns the process exit code. ctx ends on Ctrl+C or SIGTERM, which
-// stops serve; the CLI handles its own interrupts.
+// run returns the process exit code. For serve, ctx ends on Ctrl+C or SIGTERM, which
+// stops it.
 func run(ctx context.Context, app *cli.App, args []string) int {
 	if len(args) > 0 && args[0] == "serve" {
 		return serve(ctx, app, args[1:])
