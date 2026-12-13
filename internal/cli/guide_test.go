@@ -216,7 +216,12 @@ func TestGuidedServe(t *testing.T) {
 func TestRegistryDrivesDispatchUsageAndGuide(t *testing.T) {
 	env(t)
 	usage := usageText()
-	g := &guided{a: &App{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, tiles: []tile.Tile{postgres.Tile{}, mysql.Tile{}}}
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	g := &guided{a: &App{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}, st: st, tiles: []tile.Tile{postgres.Tile{}, mysql.Tile{}}}
 	for _, c := range commands {
 		if c.name != "serve" {
 			if c.run == nil {
@@ -254,5 +259,23 @@ func TestRegistryDrivesDispatchUsageAndGuide(t *testing.T) {
 				answers = append(answers, ans)
 			}
 		}
+	}
+}
+
+// The guide lists connections from the store it already holds, instead of opening the store
+// and the vault's key again on every redraw.
+func TestGuideReadsTheStoreItHolds(t *testing.T) {
+	env(t) // the configured directory has no connections
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SaveProfile(store.Profile{Name: "held", Tile: "postgres"}, store.SaveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	g := &guided{a: &App{}, st: st}
+	if cs := g.profileChoices(false); len(cs) != 1 || cs[0].Value != "held" {
+		t.Fatalf("choices %+v, want the held store's connection", cs)
 	}
 }

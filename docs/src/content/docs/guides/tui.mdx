@@ -52,7 +52,7 @@ The grid holds at most 50,000 rows per result and 64 MiB per run, and all tabs t
 - A browsed table exports every row of the table, whatever the grid's sort and filter.
 - A console result is exported by running its statement again on its own read-only session, so only a statement that reads can be exported. It does not see an open transaction or temporary tables in the editor's session.
 
-An existing file is replaced only after you confirm it. `Esc` cancels an export, which stops its statement on the server, and a cancelled or failed export removes what it wrote. On Linux and macOS the file is readable only by you. CSV puts a quote before text that a spreadsheet would run as a formula.
+An existing file is replaced only after you confirm it. `Esc` cancels an export, which stops its statement on the server, and a cancelled or failed export removes what it wrote. When it was to replace a file, the old file stays as it was. On Linux and macOS the file is readable only by you. CSV puts a quote before text that a spreadsheet would run as a formula.
 
 ## Browsing and editing
 

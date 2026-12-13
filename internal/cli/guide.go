@@ -7,6 +7,7 @@ import (
 
 	"github.com/arunksoman/tessera/internal/engine"
 	"github.com/arunksoman/tessera/internal/plugins"
+	"github.com/arunksoman/tessera/internal/store"
 	"github.com/arunksoman/tessera/internal/tui"
 	"github.com/arunksoman/tessera/tile"
 )
@@ -25,9 +26,11 @@ type step struct {
 // earlier answers, such as a connection's fields on its database type.
 type planFunc func(g *guided, answers []string) []step
 
-// guided answers the questions a plan asks with what the store already knows.
+// guided answers the questions a plan asks with what the store already knows. st stays open
+// while the guide runs, because the guide asks for choices on every redraw.
 type guided struct {
 	a     *App
+	st    *store.Store
 	tiles []tile.Tile
 }
 
@@ -146,12 +149,7 @@ func (g *guided) profileChoices(optional bool) []tui.Choice {
 	if optional {
 		cs = append(cs, tui.Choice{Detail: "choose later"})
 	}
-	st, _, err := g.a.openStore()
-	if err != nil {
-		return cs
-	}
-	defer st.Close()
-	ps, _ := st.Profiles()
+	ps, _ := g.st.Profiles()
 	for _, p := range ps {
 		cs = append(cs, tui.Choice{Value: p.Name, Detail: strings.TrimSpace(p.Tile + " " + p.Values["host"] + " " + p.Env)})
 	}
@@ -376,7 +374,7 @@ func (a *App) guideCommand() int {
 		return a.finish(err)
 	}
 	e, stop := a.engine(st, vault, false)
-	g := &guided{a: a, tiles: e.Tiles()}
+	g := &guided{a: a, st: st, tiles: e.Tiles()}
 	ask := a.Guide
 	if ask == nil {
 		ask = tui.RunGuide
