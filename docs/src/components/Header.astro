@@ -1,0 +1,46 @@
+---
+// Starlight hides the GitHub link and the theme button below 50rem and puts them at the foot of
+// the menu, where readers miss them (issue #204). Keep Starlight's header as it is and add our own
+// copy of both for narrow screens, so nothing depends on Starlight's internal class names.
+import Default from '@astrojs/starlight/components/Header.astro';
+import SocialIcons from '@astrojs/starlight/components/SocialIcons.astro';
+import ThemeSelect from './ThemeSelect.astro';
+---
+
+<div class="tess-header">
+	<div class="tess-default"><Default /></div>
+	<div class="tess-narrow">
+		<SocialIcons />
+		<ThemeSelect />
+	</div>
+</div>
+
+<style>
+	.tess-header {
+		display: flex;
+		align-items: center;
+		gap: var(--sl-nav-gap);
+		height: 100%;
+	}
+	.tess-default {
+		flex: 1;
+		min-width: 0;
+		height: 100%;
+	}
+	.tess-narrow {
+		display: flex;
+		align-items: center;
+		gap: 1rem;
+	}
+	/* Starlight shows its own copy from 50rem up. */
+	@media (min-width: 50rem) {
+		.tess-narrow {
+			display: none;
+		}
+	}
+	@media print {
+		.tess-narrow {
+			display: none;
+		}
+	}
+</style>
