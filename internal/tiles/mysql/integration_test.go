@@ -4,6 +4,7 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"testing"
@@ -226,6 +227,79 @@ func execErr(s tile.Session, text string) error {
 		f, err := st.Next(ctx)
 		if err != nil || f.Done != nil {
 			return err
+		}
+	}
+}
+
+// Work goes on after the server drops a connection idle in the pool. Sessions never return their
+// connection to the pool, so the conformance case cannot reach one; tree reads and sessions do.
+func TestDroppedIdleConnection(t *testing.T) {
+	servers := map[string]string{"mysql84": "53384", "mariadb114": "53114"}
+	if os.Getenv("TESSERA_TEST_MATRIX") != "" {
+		servers["mysql80"] = "53380"
+		servers["mariadb1011"] = "53111"
+	}
+	for name, port := range servers {
+		t.Run(name, func(t *testing.T) {
+			c := harness(port).Open(t).(*conn)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			uses := map[string]func() error{
+				"session": func() error {
+					s, err := c.Session(ctx, tile.SessionOptions{})
+					if err == nil {
+						s.Close()
+					}
+					return err
+				},
+				"tree": func() error {
+					_, _, err := c.Tree().Children(ctx, tile.ObjectRef{}, tile.Page{})
+					return err
+				},
+				"ping": func() error { return c.Ping(ctx) },
+			}
+			for use, run := range uses {
+				killer, err := c.db.Conn(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				victim, err := c.db.Conn(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var id int64
+				if err := victim.QueryRowContext(ctx, `SELECT CONNECTION_ID()`).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				victim.Close() // back to the pool, idle
+				if _, err := killer.ExecContext(ctx, fmt.Sprintf(`KILL %d`, id)); err != nil {
+					t.Fatal(err)
+				}
+				waitGone(ctx, t, killer, id)
+				if err := run(); err != nil {
+					t.Errorf("%s after the server dropped an idle connection: %v", use, err)
+				}
+				killer.Close()
+			}
+		})
+	}
+}
+
+// waitGone waits until the server has ended connection id: KILL returns before it has.
+func waitGone(ctx context.Context, t *testing.T, sc *sql.Conn, id int64) {
+	t.Helper()
+	for {
+		var n int
+		if err := sc.QueryRowContext(ctx, `SELECT count(*) FROM information_schema.PROCESSLIST WHERE ID = ?`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("connection not ended")
+		case <-time.After(20 * time.Millisecond):
 		}
 	}
 }

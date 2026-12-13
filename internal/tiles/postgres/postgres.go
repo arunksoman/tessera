@@ -32,7 +32,14 @@ const (
 	sqlStateCanceled = "57014"
 	// The driver default, prefer, silently falls back to plaintext.
 	defaultSSLMode = "verify-full"
+	// probeWait bounds the check of an idle connection: a connection a firewall dropped without a
+	// reset would otherwise wait for TCP to give up, which can take minutes.
+	probeWait = 2 * time.Second
 )
+
+// probeAfter is how long a connection stays idle before it is checked on reuse. One released a
+// moment ago is handed out unchecked, to spare a round trip on every catalog read.
+var probeAfter = 30 * time.Second
 
 // Tile is the PostgreSQL plugin.
 type Tile struct{}
@@ -100,7 +107,7 @@ func (Tile) Open(ctx context.Context, cfg tile.ConnConfig, env tile.Env) (tile.C
 	parsed.BuildContextWatcherHandler = func(c *pgconn.PgConn) ctxwatch.Handler {
 		return &pgconn.CancelRequestContextWatcherHandler{Conn: c, DeadlineDelay: 2 * time.Second}
 	}
-	c := &conn{cfg: parsed}
+	c := &conn{cfg: parsed, probeAfter: probeAfter}
 	if err := c.Ping(ctx); err != nil {
 		return nil, err
 	}
@@ -109,10 +116,16 @@ func (Tile) Open(ctx context.Context, cfg tile.ConnConfig, env tile.Env) (tile.C
 
 // shortcut: no cap on open connections, add one when the engine schedules sessions.
 type conn struct {
-	cfg    *pgconn.Config
-	mu     sync.Mutex
-	idle   []*pgconn.PgConn
-	closed bool
+	cfg        *pgconn.Config
+	probeAfter time.Duration
+	mu         sync.Mutex
+	idle       []idleConn
+	closed     bool
+}
+
+type idleConn struct {
+	pg    *pgconn.PgConn
+	since time.Time
 }
 
 func (c *conn) Capabilities() tile.Capabilities {
@@ -124,56 +137,80 @@ func (c *conn) Language() tile.Language { return sqlish.Postgres.Language() }
 
 func (c *conn) Tree() tile.ObjectTree { return tree{c} }
 
+// Ping checks a connection however recently it was used, or opens one.
 func (c *conn) Ping(ctx context.Context) error {
-	pg, err := c.acquire(ctx)
-	if err != nil {
-		return err
+	pg, err := c.take(ctx, 0)
+	if err == nil {
+		c.release(pg)
 	}
-	defer c.release(pg)
-	return pg.Ping(ctx)
+	return err
 }
 
 func (c *conn) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closed = true
-	for _, pg := range c.idle {
-		pg.Close(context.Background())
+	for _, ic := range c.idle {
+		ic.pg.Close(context.Background())
 	}
 	c.idle = nil
 	return nil
 }
 
 func (c *conn) acquire(ctx context.Context) (*pgconn.PgConn, error) {
+	return c.take(ctx, c.probeAfter)
+}
+
+// take returns an idle connection, checking it first if it has been idle for at least
+// probeAfter, or opens a new one.
+func (c *conn) take(ctx context.Context, probeAfter time.Duration) (*pgconn.PgConn, error) {
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		pg := c.popIdle()
-		if pg == nil {
+		ic, ok := c.popIdle()
+		if !ok {
 			return pgconn.ConnectConfig(ctx, c.cfg)
+		}
+		pg := ic.pg
+		if pg.IsClosed() {
+			continue
+		}
+		if time.Since(ic.since) < probeAfter {
+			return pg, nil
 		}
 		// IsClosed reports local state. The server can have closed an idle
 		// socket without pgconn seeing it yet. Probe before handing it out,
 		// so no caller's statement is used to discover the stale connection.
-		if !pg.IsClosed() && pg.Ping(ctx) == nil {
+		pctx, cancel := context.WithTimeout(ctx, probeWait)
+		err := pg.Ping(pctx)
+		cancel()
+		if err == nil {
 			return pg, nil
 		}
-		_ = pg.Close(ctx)
+		if ctx.Err() != nil {
+			// The caller gave up, which says nothing about the connection. A cancel that broke
+			// it closed it, and release discards it then.
+			c.release(pg)
+			return nil, ctx.Err()
+		}
+		closeCtx, cancel := context.WithTimeout(context.Background(), probeWait)
+		pg.Close(closeCtx)
+		cancel()
 	}
 }
 
-func (c *conn) popIdle() *pgconn.PgConn {
+func (c *conn) popIdle() (idleConn, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	n := len(c.idle)
 	if n == 0 {
-		return nil
+		return idleConn{}, false
 	}
-	pg := c.idle[n-1]
-	c.idle[n-1] = nil
+	ic := c.idle[n-1]
+	c.idle[n-1] = idleConn{}
 	c.idle = c.idle[:n-1]
-	return pg
+	return ic, true
 }
 
 func (c *conn) release(pg *pgconn.PgConn) {
@@ -183,7 +220,7 @@ func (c *conn) release(pg *pgconn.PgConn) {
 		pg.Close(context.Background())
 		return
 	}
-	c.idle = append(c.idle, pg)
+	c.idle = append(c.idle, idleConn{pg, time.Now()})
 }
 
 func (c *conn) Session(ctx context.Context, opt tile.SessionOptions) (tile.Session, error) {

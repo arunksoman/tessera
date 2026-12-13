@@ -208,7 +208,9 @@ func (c *conn) atomicity(ref tile.ObjectRef) tile.Atomicity {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var tx string
-	if err := c.db.QueryRowContext(ctx, txSQL, ref.Path[0].Name, ref.Path[1].Name).Scan(&tx); err != nil || tx != "YES" {
+	if err := retryStale(func() error {
+		return c.db.QueryRowContext(ctx, txSQL, ref.Path[0].Name, ref.Path[1].Name).Scan(&tx)
+	}); err != nil || tx != "YES" {
 		return tile.AtomicPerItem
 	}
 	return tile.AtomicAll
@@ -229,20 +231,42 @@ func (c *conn) Language() tile.Language { return sqlish.MySQL.Language() }
 
 func (c *conn) Tree() tile.ObjectTree { return tree{c} }
 
-func (c *conn) Ping(ctx context.Context) error { return c.db.PingContext(ctx) }
+func (c *conn) Ping(ctx context.Context) error {
+	return retryStale(func() error { return c.db.PingContext(ctx) })
+}
+
+// retryStale runs a read again when it failed on a pooled connection the server had already
+// closed, as a restart, an idle timeout, or KILL does. On Linux and macOS the driver checks a
+// connection before reuse and database/sql takes another; elsewhere the first use fails and
+// closes it. The pool keeps at most two idle connections, so the third try gets a new one.
+func retryStale(read func() error) error {
+	for try := 1; ; try++ {
+		err := read()
+		if try == 3 || !errors.Is(err, driver.ErrInvalidConn) {
+			return err
+		}
+	}
+}
 
 func (c *conn) Close() error { return c.db.Close() }
 
 func (c *conn) Session(ctx context.Context, opt tile.SessionOptions) (tile.Session, error) {
-	sc, err := c.db.Conn(ctx)
-	if err != nil {
+	s := &session{c: c}
+	if err := retryStale(func() error {
+		sc, err := c.db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		if err := sc.QueryRowContext(ctx, `SELECT CONNECTION_ID()`).Scan(&s.id); err != nil {
+			sc.Close()
+			return err
+		}
+		s.sc = sc
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	s := &session{c: c, sc: sc}
-	if err := sc.QueryRowContext(ctx, `SELECT CONNECTION_ID()`).Scan(&s.id); err != nil {
-		sc.Close()
-		return nil, err
-	}
+	sc := s.sc
 	if opt.ReadOnly {
 		if _, err := sc.ExecContext(ctx, `SET SESSION TRANSACTION READ ONLY`); err != nil {
 			sc.Close()
@@ -318,7 +342,10 @@ func (s *session) kill() {
 	defer cancel()
 	// shortcut: a kill can land on a following statement if the query ends at that instant.
 	// Sessions run one statement at a time and streams kill only while unfinished, so the window is small.
-	s.c.db.ExecContext(ctx, `KILL QUERY `+strconv.FormatInt(s.id, 10))
+	retryStale(func() error {
+		_, err := s.c.db.ExecContext(ctx, `KILL QUERY `+strconv.FormatInt(s.id, 10))
+		return err
+	})
 }
 
 func (s *session) Execute(ctx context.Context, req tile.Request) (tile.ResultStream, error) {
@@ -774,7 +801,15 @@ func (Tile) ConfigWarnings(cfg tile.ConnConfig) []string {
 	return nil
 }
 
-func (t tree) section(ctx context.Context, title, text string, args ...any) (tile.DetailSection, error) {
+func (t tree) section(ctx context.Context, title, text string, args ...any) (s tile.DetailSection, err error) {
+	err = retryStale(func() error {
+		s, err = t.sectionOnce(ctx, title, text, args...)
+		return err
+	})
+	return s, err
+}
+
+func (t tree) sectionOnce(ctx context.Context, title, text string, args ...any) (tile.DetailSection, error) {
 	s := tile.DetailSection{Title: title}
 	rows, err := t.c.db.QueryContext(ctx, text, args...)
 	if err != nil {
