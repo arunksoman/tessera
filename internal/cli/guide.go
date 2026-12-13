@@ -191,14 +191,22 @@ func planProfileAdd(g *guided, answers []string) []step {
 		m := t.Manifest()
 		tiles = append(tiles, tui.Choice{Value: m.ID, Detail: m.Name})
 	}
-	steps := []step{
-		{q: tui.Question{Prompt: "Connection name"}, args: positional},
-		{q: tui.Question{Prompt: "Database type", Choices: tiles}, args: flagIf("--tile")},
+	steps := []step{{q: tui.Question{Prompt: "Connection name"}, args: positional}}
+	if len(answers) > 0 {
+		if _, err := g.st.Profile(answers[0]); err == nil {
+			// Asked now, since profile add refuses a saved name only after every other question.
+			steps = append(steps, step{q: tui.Question{Prompt: "Replace the saved " + answers[0] + " and drop its stored password?", Choices: yesNo},
+				confirm: true, args: boolFlag("--replace")})
+			if len(answers) > 1 && answers[1] != "yes" {
+				return steps
+			}
+		}
 	}
-	if len(answers) < 2 {
+	steps = append(steps, step{q: tui.Question{Prompt: "Database type", Choices: tiles}, args: flagIf("--tile")})
+	if len(answers) < len(steps) {
 		return steps
 	}
-	id := answers[1]
+	id := answers[len(steps)-1]
 	i := slices.IndexFunc(g.tiles, func(t tile.Tile) bool { return t.Manifest().ID == id })
 	if i < 0 {
 		return steps

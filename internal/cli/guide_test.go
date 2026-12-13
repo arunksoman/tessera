@@ -279,3 +279,30 @@ func TestGuideReadsTheStoreItHolds(t *testing.T) {
 		t.Fatalf("choices %+v, want the held store's connection", cs)
 	}
 }
+
+// Adding a connection under a saved name asks whether to replace it, instead of failing after
+// every question.
+func TestGuidedProfileAddAsksToReplace(t *testing.T) {
+	env(t)
+	if r := tess("", "profile", "add", "dev", "--tile", "postgres", "--host", "old", "--user", "u", "--database", "d"); r.code != exitOK {
+		t.Fatalf("%+v", r)
+	}
+	answers := []string{"profile", "add", "dev", "yes", "postgres", "new", "", "u", "", "d", "", "", "", "", "", "no", "no"}
+	var seen []string
+	a, _, errb := guidedApp(scripted(t, &seen, answers...))
+	if code := a.Run(nil); code != exitOK {
+		t.Fatalf("exit %d: %s\n%s", code, errb.String(), strings.Join(seen, "\n"))
+	}
+	if !strings.Contains(errb.String(), "--replace") {
+		t.Fatalf("shown command lacks --replace: %s", errb.String())
+	}
+	if r := tess("", "profile", "list"); !strings.Contains(r.stdout, "new") {
+		t.Fatalf("not replaced: %+v", r)
+	}
+	// Declining stops before the other questions.
+	seen = nil
+	a, _, _ = guidedApp(scripted(t, &seen, "profile", "add", "dev", "no"))
+	if code := a.Run(nil); code != exitRefused {
+		t.Fatalf("declining exits %d", code)
+	}
+}
