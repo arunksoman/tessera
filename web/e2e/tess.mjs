@@ -3,6 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 export const bin = process.argv[2] ?? (process.platform === 'win32' ? './tess.exe' : './tess');
 
@@ -39,12 +40,15 @@ export function workspace() {
 /** Adds a SQLite connection called demo, with two related tables. */
 export function demo(ws) {
 	ws.run(['profile', 'add', 'demo', '--tile', 'sqlite', '--set', `path=${path.join(ws.dir, 'demo.db')}`, '--set', 'create=true']);
-	ws.run(['query', '-c', 'demo', '--yes'], `
+	// Written with Node's own SQLite, as a user would with the sqlite3 client.
+	const db = new DatabaseSync(path.join(ws.dir, 'demo.db'));
+	db.exec(`
 		CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, note TEXT);
 		CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers (id), total DECIMAL(10,2));
 		CREATE INDEX orders_customer ON orders (customer_id);
 		INSERT INTO customers VALUES (1, 'Ada', 'first'), (2, 'Alan', NULL);
 		INSERT INTO orders VALUES (1, 1, '9.50'), (2, 2, '7.25');`);
+	db.close();
 }
 
 export async function sqlTab(page, url) {

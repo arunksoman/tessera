@@ -1,4 +1,5 @@
-// Package ioformat writes result streams as CSV, JSON, or terminal tables.
+// Package ioformat writes result streams as CSV, JSON, JSON Lines, or SQL, and makes text safe
+// for a terminal.
 // Every writer streams, so an export never holds a whole result in memory.
 package ioformat
 
@@ -11,7 +12,6 @@ import (
 	"io"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/arunksoman/tessera/tile"
 )
@@ -151,34 +151,6 @@ func jsonValue(v tile.Value) []byte {
 	return out
 }
 
-// Table
-
-const (
-	sizingRows = 1000 // column widths come from this many rows, then the table streams
-	maxWidth   = 60
-)
-
-type tableWriter struct {
-	w       io.Writer
-	fields  []tile.Field
-	widths  []int
-	held    [][]string
-	flushed bool
-	rows    int64
-}
-
-// NewTable writes an aligned text table, safe for a terminal.
-func NewTable(w io.Writer) Writer { return &tableWriter{w: w} }
-
-func (t *tableWriter) Begin(fields []tile.Field) error {
-	t.fields = fields
-	t.widths = make([]int, len(fields))
-	for i, f := range fields {
-		t.widths[i] = utf8.RuneCountInString(display(f.Name))
-	}
-	return nil
-}
-
 // display makes text safe to print. Database content could otherwise send terminal
 // escape sequences, retitle the window, or fake extra rows.
 func display(s string) string {
@@ -202,99 +174,6 @@ func cellText(v tile.Value) string {
 		return fmt.Sprintf("<%d bytes>", len(v.Raw))
 	}
 	return display(string(v.Raw))
-}
-
-func (t *tableWriter) Row(cells []tile.Value) error {
-	t.rows++
-	row := make([]string, len(cells))
-	for i, v := range cells {
-		row[i] = cellText(v)
-	}
-	if t.flushed {
-		return t.line(row)
-	}
-	for i, s := range row {
-		t.widths[i] = max(t.widths[i], min(utf8.RuneCountInString(s), maxWidth))
-	}
-	t.held = append(t.held, row)
-	if len(t.held) >= sizingRows {
-		return t.flush()
-	}
-	return nil
-}
-
-func (t *tableWriter) flush() error {
-	t.flushed = true
-	names := make([]string, len(t.fields))
-	for i, f := range t.fields {
-		names[i] = display(f.Name)
-	}
-	if err := t.line(names); err != nil {
-		return err
-	}
-	parts := make([]string, len(t.widths))
-	for i, w := range t.widths {
-		parts[i] = strings.Repeat("-", w+2)
-	}
-	if _, err := fmt.Fprintln(t.w, trimRule(strings.Join(parts, "+"))); err != nil {
-		return err
-	}
-	for _, row := range t.held {
-		if err := t.line(row); err != nil {
-			return err
-		}
-	}
-	t.held = nil
-	return nil
-}
-
-// trimRule drops the rule's trailing padding, which matches the rows' unpadded last column.
-func trimRule(s string) string { return strings.TrimSuffix(s, "-") }
-
-func isNumeric(f tile.Field) bool {
-	return f.Kind == tile.KindInt || f.Kind == tile.KindDecimal || f.Kind == tile.KindFloat
-}
-
-func (t *tableWriter) line(row []string) error {
-	var b strings.Builder
-	for i, s := range row {
-		if i > 0 {
-			b.WriteString(" | ")
-		} else {
-			b.WriteByte(' ')
-		}
-		w := t.widths[i]
-		runes := utf8.RuneCountInString(s)
-		if runes > w {
-			r := []rune(s)
-			s, runes = string(r[:max(w-1, 0)])+"…", w
-		}
-		pad := strings.Repeat(" ", w-runes)
-		switch {
-		case isNumeric(t.fields[i]):
-			b.WriteString(pad + s)
-		case i == len(row)-1:
-			b.WriteString(s)
-		default:
-			b.WriteString(s + pad)
-		}
-	}
-	_, err := fmt.Fprintln(t.w, b.String())
-	return err
-}
-
-func (t *tableWriter) End() error {
-	if !t.flushed {
-		if err := t.flush(); err != nil {
-			return err
-		}
-	}
-	noun := "rows"
-	if t.rows == 1 {
-		noun = "row"
-	}
-	_, err := fmt.Fprintf(t.w, "(%d %s)\n", t.rows, noun)
-	return err
 }
 
 // CellText renders a value as text that is safe to show in a terminal.

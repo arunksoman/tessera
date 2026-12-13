@@ -12,7 +12,7 @@ PostgreSQL, MySQL, MariaDB, and SQLite are built into `tess`. Other databases co
 ```sh
 tess plugin install duckdb --serve
 tess profile add warehouse --tile duckdb --set path=warehouse.duckdb
-tess query -c warehouse "SELECT 42"
+tess tui warehouse
 ```
 
 Before installing, tess shows the plugin's name, version, source, binary URL, SHA-256, and who signed it, and asks you to confirm. Without a terminal, pass `--yes`.

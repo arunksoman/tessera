@@ -9,7 +9,7 @@ DuckDB is a plugin rather than part of tess because its Go driver needs cgo, and
 ```sh
 tess plugin install duckdb --serve   # --serve also lets tess serve load it
 tess profile add warehouse --tile duckdb --set path=warehouse.duckdb
-tess query -c warehouse "SELECT * FROM duckdb_tables()"
+tess tui warehouse
 ```
 
 Profile fields:
