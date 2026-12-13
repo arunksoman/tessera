@@ -96,3 +96,29 @@ func openPTY(t *testing.T) (ptm, pts *os.File) {
 	t.Cleanup(func() { pts.Close() })
 	return ptm, pts
 }
+
+// Bare tess with its output redirected prints the usage and exits 2, as before the guide,
+// instead of drawing the guide into the file and waiting for keys nobody sees.
+func TestBareTessWithRedirectedOutputPrintsUsage(t *testing.T) {
+	_, pts := openPTY(t)
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), "TESS_TEST_MAIN=1")
+	cmd.Stdin = pts
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || !bytes.Contains(stderr.Bytes(), []byte("Usage")) {
+			t.Fatalf("ended with %v, want exit 2 and the usage: %q", err, stderr.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("waited for input: stdout %q", stdout.String())
+	}
+}

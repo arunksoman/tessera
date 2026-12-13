@@ -35,6 +35,10 @@ func main() {
 		// The compiled-in tiles, listed here so what ships is visible in one place.
 		Tiles: []tile.Tile{postgres.Tile{}, mysql.Tile{}, sqlite.Tile{}},
 	}
+	if len(os.Args) == 1 && !term.IsTerminal(int(os.Stdout.Fd())) {
+		// Bare tess guides only on a terminal it can draw on; redirected, it prints the usage.
+		app.TTY = false
+	}
 	ctx := context.Background()
 	if len(os.Args) > 1 && os.Args[1] == "serve" {
 		ctx = serveContext(ctx)

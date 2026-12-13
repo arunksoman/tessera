@@ -19,7 +19,7 @@ Every step shows the command built so far, and tess prints the whole command bef
 tess profile add app --tile postgres --host db.example.com --user app --password-stdin --database app
 ```
 
-Confirmations still apply: `profile rm` asks before it deletes, and `plugin install` and `audit clear` ask as they do when typed. Without a terminal, or with any arguments, nothing is asked, so scripts work as before.
+Confirmations still apply: `profile rm` asks before it deletes, `profile add` asks before it replaces a saved connection of the same name, and `plugin install` and `audit clear` ask as they do when typed. Without a terminal, with output redirected, or with any arguments, nothing is asked, so scripts work as before.
 
 ## Profiles
 
