@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-Flags may come before or after positional arguments. `tess help` prints a summary. Exit codes: `0` success, `1` error, `2` usage error, `3` declined at a confirmation. `Ctrl+C` or `SIGTERM` at a password prompt turns echo back on and exits `130` or `143`.
+Flags may come before or after positional arguments. `tess help` prints a summary. `tess` with no arguments in a terminal opens the [guided command line](/guides/cli/#guided-command-line); without a terminal it prints the summary and exits `2`. Exit codes: `0` success, `1` error, `2` usage error, `3` declined at a confirmation. `Ctrl+C` or `SIGTERM` at a password prompt turns echo back on and exits `130` or `143`.
 
 ## tess profile add
 

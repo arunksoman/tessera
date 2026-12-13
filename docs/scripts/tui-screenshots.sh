@@ -57,6 +57,23 @@ Type "help"
 Enter
 Sleep 1s
 Screenshot "/work/tui-help-$scheme.png"
+Escape
+Sleep 1s
+Hide
+Ctrl+Q
+Sleep 2s
+Type "clear" Enter
+Sleep 500ms
+Show
+# Bare tess guides through a command.
+Type "tess" Enter
+Sleep 2s
+Type "pro"
+Sleep 500ms
+Tab
+Enter
+Sleep 500ms
+Screenshot "/work/tui-guide-$scheme.png"
 EOF
 	MSYS_NO_PATHCONV=1 docker run --rm --add-host host.docker.internal:host-gateway \
 		-v "$(cd "$work" && pwd -W 2>/dev/null || pwd)":/work -w /work ghcr.io/charmbracelet/vhs /work/tui.tape

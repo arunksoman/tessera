@@ -37,14 +37,20 @@ func main() {
 	}
 	ctx := context.Background()
 	if len(os.Args) > 1 && os.Args[1] == "serve" {
-		// Only serve catches the signals here. Other commands leave them to their default,
-		// ending the process, unless they catch them to cancel work, as query does.
-		var stop context.CancelFunc
-		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-		// After the first, a second signal ends the process at once.
-		context.AfterFunc(ctx, stop)
+		ctx = serveContext(ctx)
 	}
+	// The guided command line can choose serve, which runs here.
+	app.Serve = func(args []string) int { return serve(serveContext(context.Background()), app, args) }
 	os.Exit(run(ctx, app, os.Args[1:]))
+}
+
+// serveContext ends on Ctrl+C or SIGTERM, which stops serve. Only serve catches the signals:
+// other commands leave them to their default, ending the process. After the first signal, a
+// second ends the process at once.
+func serveContext(ctx context.Context) context.Context {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop)
+	return ctx
 }
 
 // run returns the process exit code. For serve, ctx ends on Ctrl+C or SIGTERM, which
