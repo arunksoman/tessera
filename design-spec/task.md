@@ -183,6 +183,7 @@ Design section 3. Built before the contract is frozen, so plugins built now may 
 
 - [x] Safety gate combining role, environment tag, classification, and confirmation
 - [x] Confirmation for `DROP`, `TRUNCATE`, and `DELETE`/`UPDATE` without `WHERE`
+- [x] `UPDATE` and `DELETE` naming an upsert action, referential action, privilege, trigger or rule event, or lock are plain writes; a quoted `EXPLAIN` option counts as `ANALYZE`
 - [x] Type-to-confirm on connections tagged production
 - [x] Read-only connections
 - [x] Verified TLS by default on new profiles

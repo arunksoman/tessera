@@ -534,6 +534,8 @@ func classifyOne(stmt string, toks []token) tile.Classification {
 		c.Risk, c.Reason = tile.RiskWrite, "READ WRITE allows writes"
 	}
 
+	// Under EXPLAIN without ANALYZE the statement is only planned, and nothing is called.
+	planned := verb == "EXPLAIN" && !explainRuns(stmt, toks)
 	// Writes can sit inside CTEs and EXPLAIN ANALYZE, so scan every word.
 	for i, t := range toks {
 		// A U&"..." name holds escapes, so which function it calls cannot be read here.
@@ -546,8 +548,7 @@ func classifyOne(stmt string, toks []token) tile.Classification {
 			if t.kind == tokIdent && t.end-t.start >= 2 {
 				name = strings.ToUpper(stmt[t.start+1 : t.end-1]) // only for a call, which is rare
 			}
-			// Under EXPLAIN without ANALYZE nothing is called.
-			if slices.Contains(stateFuncs, name) && (verb != "EXPLAIN" || hasWord(toks, "ANALYZE")) {
+			if slices.Contains(stateFuncs, name) && !planned {
 				raise(&c, tile.RiskWrite, strings.ToLower(name)+"() changes state")
 			}
 		}
@@ -557,16 +558,15 @@ func classifyOne(stmt string, toks []token) tile.Classification {
 		switch t.upper {
 		case "NEXT":
 			// MariaDB's NEXT VALUE FOR s advances a sequence.
-			if i+2 < len(toks) && toks[i+1].upper == "VALUE" && toks[i+2].upper == "FOR" && (verb != "EXPLAIN" || hasWord(toks, "ANALYZE")) {
+			if i+2 < len(toks) && toks[i+1].upper == "VALUE" && toks[i+2].upper == "FOR" && !planned {
 				raise(&c, tile.RiskWrite, "NEXT VALUE FOR advances a sequence")
 			}
 		case "DELETE", "UPDATE":
-			if t.upper == "UPDATE" && i > 0 && toks[i-1].upper == "FOR" {
-				raise(&c, tile.RiskWrite, "FOR UPDATE takes locks")
+			if what := notAStatement(verb, toks, i); what != "" {
+				raise(&c, tile.RiskWrite, what)
 				continue
 			}
-			// Under EXPLAIN without ANALYZE the statement is only planned.
-			if (verb == "EXPLAIN") && !hasWord(toks, "ANALYZE") {
+			if planned {
 				continue
 			}
 			if !hasWhereAtDepth(toks[i+1:], t.paren) {
@@ -578,7 +578,7 @@ func classifyOne(stmt string, toks []token) tile.Classification {
 			if verb == "SELECT" && t.upper == "REPLACE" {
 				continue // the string function
 			}
-			if verb == "EXPLAIN" && !hasWord(toks, "ANALYZE") {
+			if planned {
 				continue
 			}
 			raise(&c, tile.RiskWrite, t.upper+" changes data")
@@ -587,7 +587,7 @@ func classifyOne(stmt string, toks []token) tile.Classification {
 				raise(&c, tile.RiskWrite, "SELECT INTO writes")
 			}
 		case "DROP", "TRUNCATE":
-			if verb == "EXPLAIN" && hasWord(toks, "ANALYZE") {
+			if verb == "EXPLAIN" && !planned {
 				raise(&c, tile.RiskDestructive, t.upper+" removes data")
 			}
 		}
@@ -667,6 +667,67 @@ func txEffect(toks []token) tile.TxEffect {
 		return tile.TxBegin
 	}
 	return tile.TxEnd
+}
+
+// notAStatement says what the UPDATE or DELETE at toks[i] is when it names a lock, an upsert
+// action, a privilege, a referential action, or a trigger or rule event rather than starting a
+// statement of its own. Each is matched by the words right before it, which never come before
+// a real UPDATE or DELETE, so one cannot be hidden this way (#125).
+func notAStatement(verb string, toks []token, i int) string {
+	prev := func(n int) string {
+		if i-n < 0 || toks[i-n].kind != tokWord {
+			return ""
+		}
+		return toks[i-n].upper
+	}
+	switch {
+	case prev(1) == "FOR" && toks[i].upper == "DELETE":
+		return "FOR DELETE names a policy's command"
+	case prev(1) == "FOR" || prev(1) == "KEY" && prev(2) == "NO" && prev(3) == "FOR":
+		return "FOR UPDATE takes locks"
+	case prev(1) == "KEY" && prev(2) == "DUPLICATE" && prev(3) == "ON":
+		return "ON DUPLICATE KEY UPDATE changes data"
+	case prev(1) == "DO" && upsertAction(toks[:i-1], toks[i-1].paren):
+		return "ON CONFLICT DO UPDATE changes data"
+	case prev(1) == "ON":
+		return "ON " + toks[i].upper + " names a referential action or an event"
+	case verb == "GRANT" || verb == "REVOKE" || verb == "ALTER" && len(toks) > 2 && toks[1].upper == "DEFAULT" && toks[2].upper == "PRIVILEGES":
+		return verb + " changes privileges"
+	case verb == "CREATE" && (prev(1) == "BEFORE" || prev(1) == "AFTER" || prev(1) == "OR" || prev(1) == "OF" && prev(2) == "INSTEAD"):
+		return "CREATE TRIGGER names an event"
+	}
+	return ""
+}
+
+// upsertAction reports whether toks, which end before a DO at depth, end in an ON CONFLICT
+// clause: the last ON CONFLICT is at the DO's own depth with no DO between them.
+func upsertAction(toks []token, depth int) bool {
+	for j := len(toks) - 1; j > 0; j-- {
+		t := toks[j]
+		if t.kind == tokWord && t.upper == "DO" {
+			return false
+		}
+		if t.kind == tokWord && t.upper == "CONFLICT" && t.paren == depth && toks[j-1].upper == "ON" {
+			return true
+		}
+	}
+	return false
+}
+
+// explainRuns reports whether an EXPLAIN runs its statement. A quoted option is read as its
+// name, and one with Unicode escapes counts as ANALYZE, because its name cannot be read here.
+func explainRuns(stmt string, toks []token) bool {
+	for i, t := range toks {
+		switch {
+		case t.kind == tokWord && t.upper == "ANALYZE":
+			return true
+		case t.kind == tokIdent && t.end-t.start >= 2 && strings.EqualFold(stmt[t.start+1:t.end-1], "ANALYZE"):
+			return true
+		case t.kind == tokIdent && i >= 2 && toks[i-2].upper == "U" && stmt[toks[i-1].start:toks[i-1].end] == "&":
+			return true
+		}
+	}
+	return false
 }
 
 func raise(c *tile.Classification, r tile.Risk, reason string) {

@@ -170,6 +170,53 @@ func TestClassify(t *testing.T) {
 		{"sqlite keyword in brackets is ignored", SQLite, "SELECT [delete] FROM t", "SELECT", tile.RiskNone, true},
 		{"sqlite trigger body counts", SQLite, "CREATE TRIGGER t AFTER INSERT ON a BEGIN DELETE FROM b; END", "CREATE", tile.RiskDestructive, false},
 		{"sqlite explain query plan", SQLite, "EXPLAIN QUERY PLAN DELETE FROM t", "EXPLAIN", tile.RiskNone, true},
+
+		// UPDATE and DELETE that name an action, a privilege, an event, or a lock are plain writes (#125).
+		{"on conflict do update", Postgres, "INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET a = excluded.a", "INSERT", tile.RiskWrite, false},
+		{"on conflict on constraint do update", Postgres, "INSERT INTO t VALUES (1) ON CONFLICT ON CONSTRAINT t_pk DO UPDATE SET a = 1", "INSERT", tile.RiskWrite, false},
+		{"on conflict with target where", Postgres, "INSERT INTO t VALUES (1) ON CONFLICT (id) WHERE b DO UPDATE SET a = 1", "INSERT", tile.RiskWrite, false},
+		{"sqlite upsert", SQLite, "INSERT INTO t VALUES (1) ON CONFLICT(id) DO UPDATE SET a = 1", "INSERT", tile.RiskWrite, false},
+		{"duckdb upsert", DuckDB, "INSERT INTO t VALUES (1) ON CONFLICT DO UPDATE SET a = 1", "INSERT", tile.RiskWrite, false},
+		{"on duplicate key update", MySQL, "INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a = 1", "INSERT", tile.RiskWrite, false},
+		{"on delete cascade", Postgres, "CREATE TABLE c (p int REFERENCES p ON DELETE CASCADE ON UPDATE CASCADE)", "CREATE", tile.RiskWrite, false},
+		{"alter add foreign key", MySQL, "ALTER TABLE c ADD FOREIGN KEY (p) REFERENCES p (id) ON DELETE SET NULL", "ALTER", tile.RiskWrite, false},
+		{"grant update", Postgres, "GRANT UPDATE ON t TO r", "GRANT", tile.RiskWrite, false},
+		{"grant column update and delete", MySQL, "GRANT SELECT, UPDATE (a), DELETE ON db.t TO u", "GRANT", tile.RiskWrite, false},
+		{"revoke delete", Postgres, "REVOKE DELETE ON t FROM r", "REVOKE", tile.RiskWrite, false},
+		{"default privileges", Postgres, "ALTER DEFAULT PRIVILEGES IN SCHEMA s GRANT UPDATE, DELETE ON TABLES TO r", "ALTER", tile.RiskWrite, false},
+		{"trigger after update", Postgres, "CREATE TRIGGER g AFTER UPDATE ON t FOR EACH ROW EXECUTE FUNCTION f()", "CREATE", tile.RiskWrite, false},
+		{"trigger events", Postgres, "CREATE OR REPLACE TRIGGER g BEFORE INSERT OR UPDATE OF a OR DELETE ON t FOR EACH ROW EXECUTE FUNCTION f()", "CREATE", tile.RiskWrite, false},
+		{"trigger instead of delete", Postgres, "CREATE TRIGGER g INSTEAD OF DELETE ON v FOR EACH ROW EXECUTE FUNCTION f()", "CREATE", tile.RiskWrite, false},
+		{"sqlite trigger after delete", SQLite, "CREATE TEMP TRIGGER g AFTER DELETE ON a BEGIN INSERT INTO log VALUES (old.id); END", "CREATE", tile.RiskWrite, false},
+		{"mysql trigger before update", MySQL, "CREATE DEFINER=`u`@`h` TRIGGER g BEFORE UPDATE ON t FOR EACH ROW SET NEW.a = 1", "CREATE", tile.RiskWrite, false},
+		{"rule event", Postgres, "CREATE RULE r AS ON DELETE TO t DO INSTEAD NOTHING", "CREATE", tile.RiskWrite, false},
+		{"policy for delete", Postgres, "CREATE POLICY p ON t FOR DELETE USING (owner = current_user)", "CREATE", tile.RiskWrite, false},
+		{"for no key update", Postgres, "SELECT * FROM t FOR NO KEY UPDATE", "SELECT", tile.RiskWrite, false},
+		{"for update of", Postgres, "SELECT * FROM t FOR UPDATE OF t SKIP LOCKED", "SELECT", tile.RiskWrite, false},
+
+		// None of that makes a real DELETE or UPDATE without WHERE pass (#125).
+		{"trigger body update without where", MySQL, "CREATE TRIGGER g AFTER UPDATE ON t FOR EACH ROW UPDATE b SET a = 1", "CREATE", tile.RiskDestructive, false},
+		{"trigger body delete without where", SQLite, "CREATE TRIGGER g AFTER DELETE ON a BEGIN DELETE FROM b; END", "CREATE", tile.RiskDestructive, false},
+		{"pg trigger event then body", Postgres, "CREATE TRIGGER g AFTER DELETE ON a FOR EACH ROW DELETE FROM b", "CREATE", tile.RiskDestructive, false},
+		{"rule body", Postgres, "CREATE RULE r AS ON UPDATE TO t DO UPDATE u SET a = 1", "CREATE", tile.RiskDestructive, false},
+		{"rule body after instead", Postgres, "CREATE RULE r AS ON DELETE TO t DO INSTEAD DELETE FROM u", "CREATE", tile.RiskDestructive, false},
+		{"rule body insert on conflict then update", Postgres, "CREATE RULE r AS ON INSERT TO t DO (INSERT INTO u VALUES (1) ON CONFLICT DO NOTHING; UPDATE u SET a = 1)", "UPDATE", tile.RiskDestructive, false},
+		{"upsert then update", Postgres, "INSERT INTO t VALUES (1) ON CONFLICT DO UPDATE SET a = 1; UPDATE t SET a = 2", "UPDATE", tile.RiskDestructive, false},
+		{"upsert in a cte then delete", Postgres, "WITH i AS (INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING RETURNING *) DELETE FROM t", "WITH", tile.RiskDestructive, false},
+		{"event body", MySQL, "CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO DELETE FROM t", "CREATE", tile.RiskDestructive, false},
+		{"alter event named privileges", MySQL, "ALTER EVENT privileges DO DELETE FROM t", "ALTER", tile.RiskDestructive, false},
+		{"lock clause then delete", Postgres, "WITH x AS (SELECT * FROM t FOR UPDATE) DELETE FROM t", "WITH", tile.RiskDestructive, false},
+		{"duplicate key then update", MySQL, "INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a = 1; UPDATE t SET a = 2", "UPDATE", tile.RiskDestructive, false},
+		{"grant then delete", Postgres, "GRANT DELETE ON t TO r; DELETE FROM t", "DELETE", tile.RiskDestructive, false},
+		{"commented conflict", Postgres, "INSERT INTO t VALUES (1) /* ON CONFLICT */; DO UPDATE", "DO", tile.RiskDestructive, false},
+		{"quoted keywords do not hide a delete", Postgres, `SELECT 'ON' "DUPLICATE"; DELETE FROM t`, "DELETE", tile.RiskDestructive, false},
+
+		// A quoted EXPLAIN option is still ANALYZE (#125).
+		{"explain quoted analyze", Postgres, `EXPLAIN ("analyze") DELETE FROM t`, "EXPLAIN", tile.RiskDestructive, false},
+		{"explain quoted analyze true", Postgres, `EXPLAIN ("ANALYZE" true, buffers) UPDATE t SET a = 1 WHERE b = 2`, "EXPLAIN", tile.RiskWrite, false},
+		{"explain quoted analyze calls", Postgres, `EXPLAIN ("Analyze") SELECT setval('s', 5)`, "EXPLAIN", tile.RiskWrite, false},
+		{"explain unicode-escaped option", Postgres, `EXPLAIN (U&"\0061nalyze") DELETE FROM t`, "EXPLAIN", tile.RiskDestructive, false},
+		{"explain quoted other option", Postgres, `EXPLAIN ("verbose") DELETE FROM t`, "EXPLAIN", tile.RiskNone, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -281,6 +328,8 @@ func FuzzDialects(f *testing.F) {
 		"DELIMITER $$\nSELECT 1; DROP TABLE t$$", "delimiter ;;\nEND;;\nDELIMITER ;\n", "DELIMITER '", "DELIMITER \\",
 		"SELECT 1; DELIMITER //\n", "\tDELIMITER\r\n",
 		"SET PASSWORD FOR a = '", "CREATE SECRET (", "'password=", "SOURCE_PASSWORD=", "ALTER USER a IDENTIFIED BY 'x' REPLACE", "[", "[a;b]", "CREATE TRIGGER t BEGIN SELECT 1; END;", "CREATE TEMP TRIGGER t BEGIN SELECT CASE WHEN 1 THEN 2 END; END; DROP TABLE t",
+		"INSERT INTO t VALUES (1) ON CONFLICT (a) DO UPDATE SET b = 1", "ON DUPLICATE KEY UPDATE", "CREATE TRIGGER g AFTER UPDATE OR DELETE ON t FOR EACH ROW DELETE FROM u",
+		"GRANT UPDATE ON t TO r", "SELECT 1 FOR NO KEY UPDATE", `EXPLAIN ("analyze") DELETE FROM t`, `EXPLAIN (U&"\0061nalyze") DELETE FROM t`,
 	} {
 		f.Add(s)
 	}

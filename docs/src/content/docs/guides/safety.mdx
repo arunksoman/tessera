@@ -17,8 +17,12 @@ Before anything runs, tess splits the script into statements and classifies each
 | Class | Statements |
 |---|---|
 | **Read** | `SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN` (without `ANALYZE` on a write), `VALUES`, `TABLE`, `WITH` queries that only read, and plain `BEGIN`, `COMMIT`, and `ROLLBACK` |
-| **Write** | `INSERT`, `UPDATE ... WHERE`, `DELETE ... WHERE`, `MERGE`, `REPLACE`, `SELECT ... INTO`, `SELECT ... FOR UPDATE`, a call to a built-in function that changes state (see below), `CREATE`, `ALTER` without `DROP`, `GRANT`, `CALL`, and every statement tess does not recognise |
+| **Write** | `INSERT`, including `ON CONFLICT DO UPDATE` and `ON DUPLICATE KEY UPDATE`, `UPDATE ... WHERE`, `DELETE ... WHERE`, `MERGE`, `REPLACE`, `SELECT ... INTO`, `SELECT ... FOR UPDATE` or `FOR NO KEY UPDATE`, a call to a built-in function that changes state (see below), `CREATE`, `ALTER` without `DROP`, `GRANT`, `CALL`, and every statement tess does not recognise |
 | **Destructive** | `DROP`, `TRUNCATE`, `ALTER ... DROP`, and `UPDATE` or `DELETE` without `WHERE`, including inside a CTE or `EXPLAIN ANALYZE` |
+
+`UPDATE` and `DELETE` that do not start a statement are plain writes, not destructive: an upsert's `DO UPDATE`, `ON DELETE CASCADE` in a foreign key, `GRANT UPDATE`, a trigger's `AFTER UPDATE` event, and a lock's `FOR UPDATE`. A real `UPDATE` or `DELETE` without `WHERE` still asks, also in the body of a trigger, rule, or event.
+
+`EXPLAIN` runs its statement when any option is `ANALYZE`, quoted or not, as in `EXPLAIN ("analyze") DELETE FROM t`.
 
 Unknown statements count as writes: the classifier is default-deny. A write hidden in a CTE, such as `WITH gone AS (DELETE FROM t RETURNING *) SELECT ...`, is found, because tess scans every word, not only the first.
 
