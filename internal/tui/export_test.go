@@ -191,3 +191,34 @@ func TestExportNeedsAResult(t *testing.T) {
 	a.keys("alt+e")
 	a.see("nothing to export")
 }
+
+// A replacing export that is cancelled leaves the old file as it was, not an empty one or none.
+func TestCancelledOverwriteKeepsTheOldFile(t *testing.T) {
+	db := newFakeDB(1)
+	a := connected(t, db, fakeProfile)
+	a.typeText("SELECT id, name FROM items")
+	a.keys("f5")
+	a.see("name1")
+	a.p.Send(func(m *Model) tea.Cmd {
+		m.activeTab().grid().script = "SELECT SLEEP(100)"
+		return nil
+	})
+	dir := t.TempDir()
+	path := filepath.Join(dir, "out.csv")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exportTo(a, path, 0)
+	a.see("Overwrite")
+	a.keys("y")
+	a.see("Esc cancels")
+	a.keys("esc")
+	a.see("cancelled")
+	a.gone("Esc cancels")
+	if got := readFile(t, path); got != "old" {
+		t.Fatalf("file changed to %q", got)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatalf("left behind: %v", entries)
+	}
+}

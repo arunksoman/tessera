@@ -185,13 +185,17 @@ func (m *Model) startExport(t *tab, g *grid, format, path string, overwrite bool
 }
 
 // writeExport creates path, refusing to replace a file unless overwrite is set, and removes
-// what it wrote if the export fails, so a cut-off file never looks complete.
+// what it wrote if the export fails, so a cut-off file never looks complete. A replacing export
+// writes beside path and renames over it at the end, so a failed one keeps the old file.
 func writeExport(path string, overwrite bool, writer func(io.Writer) ioformat.Writer, run func(func(tile.Frame) error) error) (int64, error) {
-	flag := os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	var file *os.File
+	var err error
+	// Rows can be private, so only the user reads them: CreateTemp also uses 0600.
 	if overwrite {
-		flag = os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+		file, err = os.CreateTemp(filepath.Dir(path), ".tess-export-*")
+	} else {
+		file, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	}
-	file, err := os.OpenFile(path, flag, 0o600) // rows can be private, so only the user reads them
 	if errors.Is(err, fs.ErrExist) {
 		return 0, fmt.Errorf("%s exists", path)
 	}
@@ -206,8 +210,11 @@ func writeExport(path string, overwrite bool, writer func(io.Writer) ioformat.Wr
 	if cerr := file.Close(); err == nil {
 		err = cerr
 	}
+	if err == nil && overwrite {
+		err = os.Rename(file.Name(), path)
+	}
 	if err != nil {
-		os.Remove(path)
+		os.Remove(file.Name())
 		return 0, err
 	}
 	return rows, nil
