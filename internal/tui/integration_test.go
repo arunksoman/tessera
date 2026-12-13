@@ -4,8 +4,11 @@ package tui
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -227,5 +230,57 @@ func TestTreeShowsTheTable(t *testing.T) {
 		a.see("tui_items")
 		a.keys("r")
 		a.see("tui_items") // refreshing keeps the schema open
+	})
+}
+
+// Export streams past the grid's limits, keeps values exact, and Esc stops the server.
+func TestExportResultAndTable(t *testing.T) {
+	each(t, func(t *testing.T, a *app, schema, sleep string, _ func(string) error) {
+		dir := t.TempDir()
+		openItems(a, schema)
+		a.see("item1", "of 500+")
+		table := filepath.Join(dir, "items.csv")
+		exportTo(a, table, 0)
+		a.see("Exported 1200 rows")
+		got := readFile(t, table)
+		if n := strings.Count(got, "\n"); n != 1201 || !strings.Contains(got, "\n7,item7,12345678901234.5678\n") {
+			t.Fatalf("%d lines:\n%.300s", n, got)
+		}
+
+		a.keys("alt+t")
+		a.see("dev 2")
+		a.typeText("SELECT id, price FROM tui_items WHERE id <= 600 ORDER BY id")
+		a.keys("f5")
+		a.see("row 1 of 600")
+		result := filepath.Join(dir, "result.jsonl")
+		exportTo(a, result, 2)
+		a.see("Exported 600 rows")
+		if got := readFile(t, result); !strings.Contains(got, `{"id":7,"price":12345678901234.5678}`) {
+			t.Fatalf("price not exact:\n%.300s", got)
+		}
+
+		a.keys("alt+t")
+		a.see("dev 3")
+		a.typeText("SELECT 1 AS one")
+		a.keys("f5")
+		a.see("row 1 of 1")
+		// The export runs a slow statement in place of the shown one.
+		a.p.Send(func(m *Model) tea.Cmd {
+			m.activeTab().grid().script = sleep
+			return nil
+		})
+		slow := filepath.Join(dir, "slow.csv")
+		start := time.Now()
+		exportTo(a, slow, 0)
+		a.see("Esc cancels")
+		a.keys("esc")
+		a.see("cancelled")
+		a.gone("Esc cancels")
+		if time.Since(start) > 10*time.Second {
+			t.Fatal("the export's statement kept running")
+		}
+		if _, err := os.Stat(slow); !os.IsNotExist(err) {
+			t.Fatalf("partial file left: %v", err)
+		}
 	})
 }

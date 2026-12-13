@@ -460,27 +460,7 @@ func download(w http.ResponseWriter, format, name string, neutralize bool, scrip
 	case "sql":
 		out = ioformat.NewSQL(bw, script, sqlExportRows)
 	}
-	width := 0
-	err := run(func(f tile.Frame) error {
-		switch {
-		case f.Schema != nil:
-			width = len(f.Schema.Fields)
-			return out.Begin(f.Schema.Fields)
-		case f.Batch != nil && width > 0:
-			for i := range f.Batch.Rows {
-				if err := out.Row(f.Batch.Cells[i*width : (i+1)*width]); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	})
-	if err == nil && width == 0 {
-		err = out.Begin(nil) // an object with no fields still makes a valid empty file
-	}
-	if err == nil {
-		err = out.End()
-	}
+	_, err := ioformat.Copy(out, run)
 	if err == nil {
 		err = bw.Flush()
 	}

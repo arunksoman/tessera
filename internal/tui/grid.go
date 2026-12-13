@@ -36,6 +36,9 @@ type grid struct {
 	truncated bool
 	pending   map[[2]int]tile.Value
 	browse    *browse // nil for a console result
+	// script and stmt name a console result's statement, so an export can run it again.
+	script string
+	stmt   int
 }
 
 // browse is the state of a grid paging through one object.

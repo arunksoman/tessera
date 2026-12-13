@@ -41,7 +41,16 @@ tess tui app      # open a saved profile
 
 A value over 64 KiB shows as a preview ending in `…`. In a browsed table with a primary key, `v` fetches and shows it, up to 1 MiB, and `Enter` fetches and edits it, up to 256 KiB; past that, use an `UPDATE` in the editor. A value the text box would change, such as one of more than 10,000 lines, is refused rather than edited.
 
-The grid holds at most 50,000 rows per result and 64 MiB per run, and all tabs together hold 256 MiB. Past that a read is cancelled and the grid says it was truncated. A statement that changes data, or runs inside an open transaction, is not cancelled: it runs to its end with its remaining rows discarded, unless you press `Esc`. Browsing stops loading at the same limits; filter to see the rest. Use [`tess query`](/guides/cli/) to stream results of any size.
+The grid holds at most 50,000 rows per result and 64 MiB per run, and all tabs together hold 256 MiB. Past that a read is cancelled and the grid says it was truncated. A statement that changes data, or runs inside an open transaction, is not cancelled: it runs to its end with its remaining rows discarded, unless you press `Esc`. Browsing stops loading at the same limits; filter to see the rest. To save every row, export it.
+
+## Exporting
+
+`Alt+E`, or **Export result or table** in the palette, saves the shown result or the browsed table to a file as CSV, JSON, or JSON Lines. `Tab` changes the format, and the file name follows it. The export streams every row to the file, past the grid's limits:
+
+- A browsed table exports every row of the table, whatever the grid's sort and filter.
+- A console result is exported by running its statement again on its own read-only session, so only a statement that reads can be exported. It does not see an open transaction or temporary tables in the editor's session.
+
+An existing file is replaced only after you confirm it. `Esc` cancels an export, which stops its statement on the server, and a cancelled or failed export removes what it wrote. On Linux and macOS the file is readable only by you. CSV puts a quote before text that a spreadsheet would run as a formula.
 
 ## Browsing and editing
 
