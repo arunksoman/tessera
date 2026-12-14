@@ -453,14 +453,18 @@ func (s *Server) saveProfile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// forget closes a profile's consoles and connection, so changed settings take effect.
+// forget closes a profile's idle consoles and its connection, so changed settings take
+// effect. A console that is running or holds a transaction moves to the new connection after
+// its transaction, at its next run; until then its runs say they used the old settings.
 func (a *api) forget(profile string) {
 	a.mu.Lock()
 	for key, c := range a.consoles {
 		if c.profile == profile && c.mu.TryLock() {
-			c.close()
+			if !c.k.InTx() {
+				c.close()
+				delete(a.consoles, key)
+			}
 			c.mu.Unlock()
-			delete(a.consoles, key)
 		}
 	}
 	a.mu.Unlock()
@@ -789,9 +793,54 @@ func (s *Server) fetch(r *http.Request, handle string, limit int) (tile.Value, e
 
 // --- running scripts ---
 
+func consoleKey(r *http.Request, tab string) string {
+	return sessionOf(r) + "\x00" + r.PathValue("name") + "\x00" + tab
+}
+
+// errLost answers a run on a tab whose connection ended, as when its plugin stopped.
+const errLost = "the connection ended, so this tab's session was lost, with any open transaction; run again to start a new session"
+
+// lockedConsole returns the tab's console, locked, or writes why there is none to run on. A
+// console whose connection was replaced after a change of settings is replaced too, unless it
+// holds a transaction.
+func (a *api) lockedConsole(w http.ResponseWriter, r *http.Request, tab string) *console {
+	for retried := false; ; retried = true {
+		c, err := a.console(r, tab)
+		if err != nil {
+			fail(w, err)
+			return nil
+		}
+		if !c.mu.TryLock() {
+			writeError(w, http.StatusConflict, "busy", "this tab is still running a script")
+			return nil
+		}
+		if c.closed {
+			c.mu.Unlock()
+			writeError(w, http.StatusConflict, "busy", "this tab was closed")
+			return nil
+		}
+		lost := c.conn.Lost()
+		if lost || !retried && !c.k.InTx() && !a.mgr.Current(c.conn) {
+			a.mu.Lock()
+			if a.consoles[consoleKey(r, tab)] == c {
+				delete(a.consoles, consoleKey(r, tab))
+			}
+			a.mu.Unlock()
+			c.close()
+			c.mu.Unlock()
+			if lost {
+				writeError(w, http.StatusConflict, "lost", errLost)
+				return nil
+			}
+			continue
+		}
+		return c
+	}
+}
+
 func (a *api) console(r *http.Request, tab string) (*console, error) {
 	profile := r.PathValue("name")
-	key := sessionOf(r) + "\x00" + profile + "\x00" + tab
+	key := consoleKey(r, tab)
 	a.mu.Lock()
 	c, ok := a.consoles[key]
 	a.mu.Unlock()
@@ -818,7 +867,7 @@ func (a *api) console(r *http.Request, tab string) (*console, error) {
 func (s *Server) tabState(w http.ResponseWriter, r *http.Request) {
 	a := s.api
 	a.mu.Lock()
-	c := a.consoles[sessionOf(r)+"\x00"+r.PathValue("name")+"\x00"+r.PathValue("tab")]
+	c := a.consoles[consoleKey(r, r.PathValue("tab"))]
 	a.mu.Unlock()
 	inTx := false
 	if c != nil {
@@ -829,7 +878,7 @@ func (s *Server) tabState(w http.ResponseWriter, r *http.Request) {
 			case <-time.After(20 * time.Millisecond):
 			}
 		}
-		inTx = c.k.InTx()
+		inTx = c.k.InTx() && !c.conn.Lost()
 		c.mu.Unlock()
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"inTx": inTx})
@@ -837,7 +886,7 @@ func (s *Server) tabState(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) closeTab(w http.ResponseWriter, r *http.Request) {
 	a := s.api
-	key := sessionOf(r) + "\x00" + r.PathValue("name") + "\x00" + r.PathValue("tab")
+	key := consoleKey(r, r.PathValue("tab"))
 	a.mu.Lock()
 	c, ok := a.consoles[key]
 	if ok {
@@ -867,6 +916,9 @@ type execEventJSON struct {
 	DDL         bool        `json:"ddl,omitempty"`
 	// Finishing marks a truncated statement that runs to its end with its rows discarded.
 	Finishing bool `json:"finishing,omitempty"`
+	// Stale says the run used the connection's settings from before they changed, because the
+	// tab holds a transaction it started then.
+	Stale bool `json:"stale,omitempty"`
 }
 
 var riskNames = map[tile.Risk]string{tile.RiskNone: "none", tile.RiskWrite: "write", tile.RiskDestructive: "destructive"}
@@ -892,20 +944,11 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 		fail(w, badf("tab is required"))
 		return
 	}
-	c, err := s.api.console(r, in.Tab)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	if !c.mu.TryLock() {
-		writeError(w, http.StatusConflict, "busy", "this tab is still running a script")
+	c := s.api.lockedConsole(w, r, in.Tab)
+	if c == nil {
 		return
 	}
 	defer c.mu.Unlock()
-	if c.closed {
-		writeError(w, http.StatusConflict, "busy", "this tab was closed")
-		return
-	}
 	c.last = time.Now()
 	defer func() { c.last = time.Now() }()
 
@@ -966,7 +1009,7 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 	if err != nil && r.Context().Err() == nil {
 		send(execEventJSON{T: "error", Stmt: max(at, 0), Error: err.Error()})
 	}
-	send(execEventJSON{T: "end", InTx: c.k.InTx(), DDL: c.conn.IsDDL(in.SQL)})
+	send(execEventJSON{T: "end", InTx: c.k.InTx(), DDL: c.conn.IsDDL(in.SQL), Stale: !s.api.mgr.Current(c.conn)})
 }
 
 // --- edits ---

@@ -305,6 +305,13 @@ func (m *Model) onFormSaved(msg formSavedMsg) tea.Cmd {
 			m.pop()
 		}
 	}
+	// Open tabs hold their connection, so the change reaches them only once they close.
+	for _, name := range []string{msg.form.editing, msg.profile} {
+		if _, open := m.conns[name]; open && name != "" {
+			m.setStatus("saved; tabs open on "+name+" keep the old settings until they close", false)
+			return nil
+		}
+	}
 	return m.connect(msg.profile)
 }
 

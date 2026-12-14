@@ -96,6 +96,12 @@ Before **every** start, tess hashes the binary again and refuses to run it if it
 tess plugin verify          # or: tess plugin verify duckdb
 ```
 
+## When a plugin stops
+
+A plugin runs in its own process, started on the first connection that needs it. If that process exits or crashes, its connections end with it. The next request on any of them, such as expanding the tree, starts the plugin again with a fresh connection; tess checks the binary's hash again first.
+
+Sessions do not survive: a SQL tab on that connection says its session was lost, with any open transaction, and the next run starts a new session.
+
 ## Manage plugins
 
 ```sh

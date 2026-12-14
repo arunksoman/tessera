@@ -154,6 +154,10 @@ func (r *remoteConn) Capabilities() tile.Capabilities {
 	return caps
 }
 
+// Done is closed when the plugin goes away, which ends the connection. The engine checks it
+// so a crashed plugin starts again on the next request rather than failing every one.
+func (r *remoteConn) Done() <-chan struct{} { return r.c.Done() }
+
 func (r *remoteConn) Ping(ctx context.Context) error {
 	return r.call(ctx, MConnPing, connReq{r.id}, nil)
 }

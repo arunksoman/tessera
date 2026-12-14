@@ -108,6 +108,8 @@ Design section 3. Built before the contract is frozen, so plugins built now may 
 
 - [x] Open saved profiles, with connection reuse inside each tile
 - [x] Connection manager: multiple simultaneous connections, open-connection cap, idle close
+- [x] Connection manager locks per profile, so a slow open delays only its own profile; a changed or deleted profile stops being handed out at once and its connection closes on its last release; a connection whose plugin exited is dropped, so the next request starts the plugin again
+- [x] SQL tabs move to changed settings at their next run, keep an open transaction on the old connection and say so, and say when their session was lost with its connection
 - [x] Sessions pinned to one connection, with state reset on close
 - [x] Long-lived sessions for console tabs, with explicit transactions
 - [x] Transaction state from the session (`TxReporter`), across the plugin protocol and in the conformance suite

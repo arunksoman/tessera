@@ -44,6 +44,8 @@
 	let held = 0;
 	// Whether the response of the last run came through to its end.
 	let ended = false;
+	// Whether the last run used the connection's old settings, so the notice shows once.
+	let stale = false;
 	$effect(() => {
 		app.setRisk(tab.id, inTx || (running && tab.manual) ? 'It has an open transaction, which will roll back.' : '');
 	});
@@ -108,6 +110,8 @@
 				ended = true;
 				inTx = !!e.inTx;
 				if (e.ddl) app.refreshTree(tab.profile);
+				if (e.stale && !stale) app.notify('The connection changed; this tab keeps its old settings until its transaction ends.');
+				stale = !!e.stale;
 				break;
 		}
 	}
@@ -147,6 +151,8 @@
 			} else {
 				error = (e as Error).message;
 			}
+			// The connection ended under the tab, and its session and transaction with it.
+			if (e instanceof ApiError && e.code === 'lost') inTx = false;
 			if (!ended && !(e instanceof ApiError)) await settle();
 		} finally {
 			clearInterval(tick);
@@ -189,6 +195,7 @@
 			if (!failed) app.notify(stmt === 'COMMIT' ? 'Committed.' : 'Rolled back.');
 		} catch (e) {
 			app.notify((e as Error).message, 'error');
+			if (e instanceof ApiError && e.code === 'lost') inTx = false;
 			if (!ended && !(e instanceof ApiError)) await settle();
 		} finally {
 			running = false;

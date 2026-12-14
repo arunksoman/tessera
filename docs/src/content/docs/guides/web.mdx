@@ -43,6 +43,8 @@ When you edit a connection, a password left blank keeps the saved one, but only 
 
 Environment tags, which make production connections confirm every write, are set with `tess profile add --env production` or in the TUI. The web app keeps a profile's tag when you edit it.
 
+**When a change takes effect.** Saving or deleting a connection closes its connection on the server; tree, browse, and edit requests open a new one with the new settings. A SQL tab moves to the new settings at its next run, which starts a new session there. A tab with an open transaction keeps its old session, so the transaction is not lost; its runs say *this tab keeps its old settings until its transaction ends*, and it moves over at the first run after you commit or roll back. In `tess tui`, tabs already open on a connection keep its old settings until they close.
+
 ## The sidebar and tree
 
 The sidebar lists connections; expand one to see its object tree. For PostgreSQL that is schemas, then tables, views, and routines; for MySQL, databases; for SQLite, the tables and views of the file. Routines show their parameter types. The hover buttons on a connection open a new query tab, edit it, or delete it. Type in **Filter connections** to narrow a long list.

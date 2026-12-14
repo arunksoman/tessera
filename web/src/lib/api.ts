@@ -95,7 +95,8 @@ export type ExecEvent =
 	/** finishing: the statement still runs to its end, with its remaining rows discarded. */
 	| { t: 'truncated'; stmt: number; affected?: number; finishing?: boolean }
 	| { t: 'error'; stmt: number; error: string }
-	| { t: 'end'; inTx?: boolean; ddl?: boolean };
+	/** stale: the run used the connection's settings from before they changed, as the tab holds a transaction. */
+	| { t: 'end'; inTx?: boolean; ddl?: boolean; stale?: boolean };
 
 export type Change = { key: Cell[]; old: Record<string, Cell>; set: Record<string, Cell> };
 /** risk and reason are the safety gate's view of a step: none, write, or destructive. */

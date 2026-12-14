@@ -475,6 +475,10 @@ func TestConnFacetCombinations(t *testing.T) {
 		if b != f.Browser || e != f.Editor || x != f.Explainer || l != f.Loader {
 			t.Errorf("facets %+v: browser %v editor %v explainer %v loader %v", f, b, e, x, l)
 		}
+		// The engine learns that a plugin went away through Done, whatever its facets.
+		if _, ok := c.(interface{ Done() <-chan struct{} }); !ok {
+			t.Errorf("facets %+v: no Done", f)
+		}
 	}
 }
 
