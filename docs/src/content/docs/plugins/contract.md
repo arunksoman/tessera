@@ -79,6 +79,8 @@ type Tile interface {
 
 `ConnForm.Fields` are `FormField`s with a `Name`, `Label`, `Type` (`text`, `int`, `bool`, `enum`, `secret`, `file`), `Required`, `Options` for enums, and a `Default`. Users set fields with `--set NAME=VALUE`; `host`, `port`, `user`, `database`, and `socket` also have flags.
 
+Give every credential, such as a password, token, or API key, the type `secret`: tess keeps those in its encrypted vault, and every other field in `config.toml` in plain text. As a safety net, tess refuses to save a field whose name contains `pass`, `pwd`, `secret`, `token`, `apikey`, `api_key`, `api-key`, or `credential`, in any case, so a credential declared as `text` makes saving fail instead of leaking. Plain `key` is allowed, so a path to a key file can be named something like `sslkey`.
+
 `Open` receives `ConnConfig.Values`, the validated form values without secrets, and an `Env`:
 
 - `Env.Secret(ctx, name)` returns a stored secret such as `"password"`, or empty if none is set. Across the plugin boundary this is a call back to the host, scoped to this connection.

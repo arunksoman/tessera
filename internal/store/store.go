@@ -294,7 +294,8 @@ func (s *Store) updateConfig(change func(*config) error) error {
 
 var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
-var secretKey = regexp.MustCompile(`(?i)pass|pwd|secret|token`)
+// secretKey matches names of credentials. Plain "key" is not one: sslkey and tlskey are paths to key files.
+var secretKey = regexp.MustCompile(`(?i)pass|pwd|secret|token|api[_-]?key|credential`)
 
 // ErrProfileExists refuses a new or renamed profile whose name another profile has.
 var ErrProfileExists = errors.New("a connection with this name already exists")
