@@ -328,7 +328,10 @@ func runWithStatement(t *testing.T, f *fixture, sql string, started func() bool)
 	req, _ := http.NewRequest("POST", u.Scheme+"://"+u.Host+"/api/conns/dev/exec", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	for _, c := range f.cookies {
-		req.AddCookie(c)
+		// The session was made through the test host; this port names its cookie differently.
+		c := *c
+		c.Name = f.s.cookieName(req)
+		req.AddCookie(&c)
 	}
 	execDone = make(chan struct{})
 	go func() {
@@ -446,5 +449,38 @@ func TestIndexCarriesStyleNonce(t *testing.T) {
 	}
 	if len(nonces) != 2 {
 		t.Fatal("nonce reused across responses")
+	}
+}
+
+// Browsers keep cookies per host, not per port, so two servers on loopback must not share a
+// cookie name, or signing in to one signs the other out.
+func TestTwoServersKeepTheirSessions(t *testing.T) {
+	jar, _ := cookiejar.New(nil) // like a browser, it ignores the port
+	client := &http.Client{Jar: jar, Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	var urls []string
+	for range 2 {
+		s := newServer(t, Config{})
+		ts := httptest.NewServer(s.Handler())
+		t.Cleanup(ts.Close)
+		resp, err := client.Get(ts.URL + "/auth?token=" + s.token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusSeeOther {
+			t.Fatalf("sign in: %d", resp.StatusCode)
+		}
+		urls = append(urls, ts.URL)
+	}
+	for _, u := range urls {
+		resp, err := client.Get(u + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("%s after signing in to both: %d", u, resp.StatusCode)
+		}
 	}
 }

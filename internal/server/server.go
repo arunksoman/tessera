@@ -150,11 +150,17 @@ func normalHost(h string) string {
 
 func (s *Server) secure() bool { return s.tls != nil || s.cfg.BehindProxy }
 
-func (s *Server) cookieName() string {
-	if s.secure() {
-		return "__Host-tess-session"
+// cookieName names the session cookie after the port the browser used. Browsers keep cookies
+// per host, not per port, so two servers on one host would otherwise replace each other's.
+func (s *Server) cookieName(r *http.Request) string {
+	name := "tess-session"
+	if _, port, err := net.SplitHostPort(r.Host); err == nil && port != "" {
+		name += "-" + port
 	}
-	return "tess-session"
+	if s.secure() {
+		return "__Host-" + name
+	}
+	return name
 }
 
 // tokenFresh reports whether the launch token is still unused.
@@ -247,7 +253,7 @@ func (s *Server) exchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: s.cookieName(), Value: session, Path: "/",
+		Name: s.cookieName(r), Value: session, Path: "/",
 		HttpOnly: true, Secure: s.secure(), SameSite: http.SameSiteStrictMode,
 	})
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -263,7 +269,7 @@ func (s *Server) requireSession(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		c, err := r.Cookie(s.cookieName())
+		c, err := r.Cookie(s.cookieName(r))
 		ok := false
 		var id [32]byte
 		if err == nil {
