@@ -61,6 +61,11 @@ type Harness struct {
 	LoseTx func(t *testing.T, c tile.Conn, s tile.Session)
 	// Design sets up the structure tests. Nil skips them, for stores without a Designer.
 	Design *Design
+	// ConnIDSQL returns the server's id for the session's connection, and KillSQL, run in another
+	// session, ends the connection with that id and waits until it has ended. Empty skips the
+	// dropped connection test, for embedded stores.
+	ConnIDSQL string
+	KillSQL   func(id string) string
 }
 
 // StateCheck is one kind of session state. Probe returns one value, or fails, differently after Set
@@ -102,6 +107,7 @@ func Run(t *testing.T, h Harness) {
 	t.Run("ExactGuard", func(t *testing.T) { testExactGuard(t, h) })
 	t.Run("Explain", func(t *testing.T) { testExplain(t, h) })
 	t.Run("SessionPing", func(t *testing.T) { testSessionPing(t, h) })
+	t.Run("DroppedIdle", func(t *testing.T) { testDroppedIdle(t, h) })
 	t.Run("Design", func(t *testing.T) { testDesign(t, h) })
 	t.Run("CreateScript", func(t *testing.T) { testCreateScript(t, h) })
 	t.Run("ObjectActions", func(t *testing.T) { testObjectActions(t, h) })

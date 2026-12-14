@@ -69,6 +69,7 @@ Each result can change the design. Results are in [spike-results.md](spike-resul
 - [x] Remove facets and types that neither SQL tile needs yet
 - [x] Build the `tiletest` conformance suite: streaming, cancel, read-only, tree paging, hostile identifiers
 - [x] Add browse and plan purity to `tiletest`, once those facets exist
+- [x] `tiletest` checks that work goes on after the server drops an idle connection
 
 ### Plugins
 
@@ -154,6 +155,7 @@ Design section 3. Built before the contract is frozen, so plugins built now may 
 - [ ] Editable detection from result metadata
 - [x] Explain as text and JSON
 - [x] Server read-only transactions
+- [x] Check a connection idle for 30 seconds before reuse, within 2 seconds, and discard it if the server dropped it
 - [x] Pass the current `tiletest` (versions in the conformance run)
 - [x] Pass `tiletest` with browse and plan purity
 
@@ -177,6 +179,7 @@ Design section 3. Built before the contract is frozen, so plugins built now may 
 - [x] Edits and imports on tables without transactions (MyISAM, Aria, MEMORY) are planned per item, and a failure says what stayed applied
 - [x] Explain as text and JSON
 - [x] Server-enforced read-only (`SET SESSION TRANSACTION READ ONLY`)
+- [x] Catalog reads, pings, and new sessions try again on a pooled connection the server dropped, where the driver does not check before reuse (Windows)
 - [x] Pass the current `tiletest` (versions in the conformance run)
 - [x] Pass `tiletest` with browse and plan purity
 
