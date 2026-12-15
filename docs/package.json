@@ -11,7 +11,7 @@
     "screenshots": "node scripts/screenshots.mjs"
   },
   "dependencies": {
-    "@astrojs/markdown-remark": "7.3.10",
+    "@astrojs/markdown-remark": "7.4.0",
     "@astrojs/starlight": "0.43.2",
     "@iconify-json/logos": "1.2.21",
     "astro": "7.4.14",
