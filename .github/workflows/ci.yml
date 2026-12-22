@@ -99,7 +99,7 @@ jobs:
       - run: npm run build
       - run: npm run budget
       - name: Scan npm dependencies for vulnerabilities
-        uses: google/osv-scanner-action/osv-scanner-action@v2.7.1 # dependabot will pin to a SHA
+        uses: google/osv-scanner-action/osv-scanner-action@v2.8.0 # dependabot will pin to a SHA
         with:
           scan-args: |-
             --config=osv-scanner.toml
